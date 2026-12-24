@@ -244,7 +244,9 @@ public final class ClauseClearTest {
             HttpResponse<String> idx = http.send(HttpRequest.newBuilder(URI.create(base + "/")).GET().build(), HttpResponse.BodyHandlers.ofString());
             assertEq(200, idx.statusCode(), "GET / 200");
             assertEq("nosniff", idx.headers().firstValue("X-Content-Type-Options").orElse(""), "nosniff set");
-            assertTrue(idx.body().contains("Load Sample Internship Offer"), "sample button rendered");
+            assertTrue(idx.body().contains("Try Sample Offer"), "sample button rendered");
+            assertTrue(idx.body().contains("data-theme=\"light\""), "light editorial theme default");
+            assertTrue(!idx.body().contains("innerHTML"), "zero innerHTML usage for XSS safety");
 
             HttpResponse<String> bad = http.send(
                 HttpRequest.newBuilder(URI.create(base + "/api/start"))
@@ -281,6 +283,22 @@ public final class ClauseClearTest {
 
             HttpResponse<String> rep = http.send(HttpRequest.newBuilder(URI.create(base + "/api/report")).GET().build(), HttpResponse.BodyHandlers.ofString());
             assertTrue(Json.asString(Json.parseObject(rep.body()), "markdown", "").contains("Risky clause flagged."), "report served");
+
+            HttpResponse<String> dlRep = http.send(HttpRequest.newBuilder(URI.create(base + "/api/report/download")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEq(200, dlRep.statusCode(), "report download 200");
+            assertTrue(dlRep.headers().firstValue("Content-Disposition").orElse("").contains("report.md"), "report attachment header");
+
+            HttpResponse<String> dlState = http.send(HttpRequest.newBuilder(URI.create(base + "/api/state/download")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEq(200, dlState.statusCode(), "state download 200");
+            assertTrue(dlState.body().contains("Exit Fee"), "state download contains clause");
+
+            HttpResponse<String> rst = http.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/reset")).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertEq(200, rst.statusCode(), "reset 200");
+            assertEq(false, Files.exists(statePath), "state.json deleted on reset");
+            assertEq(false, Files.exists(reportPath), "report.md deleted on reset");
         } finally {
             server.stop();
             Files.deleteIfExists(reportPath);
