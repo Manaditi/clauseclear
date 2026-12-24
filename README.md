@@ -1,6 +1,13 @@
-# ClauseClear — Student Document Checker
+<p align="center">
+  <img src="assets/banner.svg" alt="ClauseClear — Plain-English Student Contract Checker" width="100%">
+</p>
 
-[![ClauseClear CI](https://github.com/Manaditi/clauseclear/actions/workflows/ci.yml/badge.svg)](https://github.com/Manaditi/clauseclear/actions/workflows/ci.yml)
+<p align="center">
+  <a href="https://github.com/Manaditi/clauseclear/actions/workflows/ci.yml"><img src="https://github.com/Manaditi/clauseclear/actions/workflows/ci.yml/badge.svg" alt="ClauseClear CI"></a>
+  <img src="https://img.shields.io/badge/Java-21%2B-1d3557" alt="Java 21+">
+  <img src="https://img.shields.io/badge/Dependencies-Zero-0f766e" alt="Zero Dependencies">
+  <img src="https://img.shields.io/badge/License-MIT-5a6472" alt="MIT License">
+</p>
 
 Students sign internship offer letters, hostel agreements, and college forms without understanding risky clauses. ClauseClear turns dense legal text into a **Safe / Check / Risky** traffic-light report, plain-English explanations, and polite questions to ask before signing — powered by a **pure-Java multi-agent swarm** with persistent, resumable shared state.
 

@@ -401,6 +401,7 @@ public final class ClauseClearWebServer {
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
+          <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%231d3557'/%3E%3Cpath d='M64 24 34 36v26c0 20.5 12.8 38.6 30 43.2 17.2-4.6 30-22.7 30-43.2V36L64 24z' fill='none' stroke='%23fff' stroke-width='6.5' stroke-linejoin='round'/%3E%3Cpath d='m49 62 11 11 21-22' fill='none' stroke='%2334d399' stroke-width='7.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='52' cy='86' r='3.6' fill='%2334d399'/%3E%3Ccircle cx='64' cy='86' r='3.6' fill='%23fbbf24'/%3E%3Ccircle cx='76' cy='86' r='3.6' fill='%23f87171'/%3E%3C/svg%3E">
           <title>ClauseClear — Student Document Checker</title>
           <style>
             :root {
@@ -1140,9 +1141,12 @@ public final class ClauseClearWebServer {
             <div class="topbar-inner">
               <div class="brand">
                 <div class="brand-mark" aria-hidden="true">
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M12 2 4 5v6c0 5.2 3.4 9.9 8 11 4.6-1.1 8-5.8 8-11V5l-8-3z"/>
-                    <path d="m9 12 2 2 4-4"/>
+                  <svg width="24" height="24" viewBox="0 0 128 128" fill="none">
+                    <path d="M64 20 32 33v28c0 22 13.8 41.2 32 46 18.2-4.8 32-24 32-46V33L64 20z" stroke="#ffffff" stroke-width="7.5" stroke-linejoin="round"/>
+                    <path d="m48 60 11 11 22-22" stroke="#34d399" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+                    <circle cx="51" cy="86" r="4" fill="#34d399"/>
+                    <circle cx="64" cy="86" r="4" fill="#fbbf24"/>
+                    <circle cx="77" cy="86" r="4" fill="#f87171"/>
                   </svg>
                 </div>
                 <div>
