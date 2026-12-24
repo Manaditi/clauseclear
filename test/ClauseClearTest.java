@@ -261,6 +261,7 @@ public final class ClauseClearTest {
             assertTrue(idx.body().contains("Blackboard (state.json)"), "blackboard tab rendered");
             assertTrue(idx.body().contains("Typed Signal Ledger"), "signal ledger panel rendered");
             assertTrue(idx.body().contains("data-theme=\"light\""), "light editorial theme default");
+            assertTrue(idx.body().contains("Click 'Try Sample Offer'"), "valid JS string in empty state");
             assertTrue(!idx.body().contains("innerHTML"), "zero innerHTML usage for XSS safety");
 
             HttpResponse<String> bad = http.send(

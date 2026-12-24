@@ -809,9 +809,11 @@ public final class ClauseClearWebServer {
               border-radius: 0;
               background: transparent;
               color: var(--muted);
-              padding: 13px 14px;
-              font-size: 0.85rem;
+              padding: 13px 13px;
+              font-size: 0.83rem;
               font-weight: 600;
+              white-space: nowrap;
+              flex-shrink: 0;
               border-bottom: 2px solid transparent;
             }
             .tab:hover:not(:disabled) { background: transparent; color: var(--ink); border-color: transparent; }
@@ -1637,7 +1639,7 @@ public final class ClauseClearWebServer {
               if (!clauses.length) {
                 const empty = makeEl("div", "empty");
                 empty.appendChild(makeEl("strong", "", "Ready to inspect your document"));
-                empty.appendChild(makeEl("span", "", "Click \"Try Sample Offer\" or paste an internship/hostel agreement on the left to see Safe / Check / Risky clause breakdowns."));
+                empty.appendChild(makeEl("span", "", "Click 'Try Sample Offer' or paste an internship/hostel agreement on the left to see Safe / Check / Risky clause breakdowns."));
                 els.clauses.appendChild(empty);
                 return;
               }
