@@ -142,6 +142,7 @@ ClauseClear pairs its local multi-agent Java swarm with **Irys** (deep research 
 ### Prerequisites
 - **JDK 21+** (built and tested with **JDK 26.0.2**).
 - A free **Google Gemini API key** from Google AI Studio set in `GEMINI_API_KEY` (never hardcoded). Optional: `GEMINI_MODEL` (default `gemini-3.8-flash`), `GEMINI_WORKER_MODEL`, and `GEMINI_REVIEWER_MODEL` for tiered routing.
+- **No key? No crash:** If `GEMINI_API_KEY` is omitted or Gemini returns an error, ClauseClear automatically switches to **Offline rule-based mode** (local pattern rules for exit penalties, non-competes, IP ownership, termination without pay, delayed stipends, and long hours) and labels the UI and `report.md` honestly.
 
 ### 1. Compile
 

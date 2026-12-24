@@ -5,9 +5,11 @@ import agents.OrchestratorAgent;
 import agents.SwarmRunner;
 import agents.SynthesizerAgent;
 import com.sun.net.httpserver.HttpServer;
+import llm.FallbackLlmClient;
 import llm.GeminiClient;
 import llm.LlmClient;
 import llm.LlmException;
+import llm.RuleBasedClient;
 import state.ClauseState;
 import state.ClauseState.Rating;
 import state.ClauseState.Status;
@@ -36,6 +38,7 @@ public final class ClauseClearTest {
         testStatePersistence();
         testGeminiClientRetryAndCache();
         testSwarmLoopResumeAndReport();
+        testRuleBasedFallbackAndAllPatterns();
         testWebServerFlow();
         System.out.println("PASS: All ClauseClear end-to-end tests passed.");
     }
@@ -229,6 +232,75 @@ public final class ClauseClearTest {
         }
     }
 
+    private static void testRuleBasedFallbackAndAllPatterns() throws Exception {
+        String sampleDoc = Files.readString(Path.of("samples/sample-internship-offer.txt"), StandardCharsets.UTF_8);
+        Path tmp = Files.createTempDirectory("cc-fallback-");
+        Path statePath = tmp.resolve("state.json");
+        Path reportPath = tmp.resolve("report.md");
+        StateStore store = new StateStore(statePath);
+        try {
+            // Simulate a broken Gemini key error -> FallbackLlmClient must switch cleanly to Offline rule-based mode
+            LlmClient failingPrimary = new LlmClient() {
+                @Override public String modelName() { return "gemini-failing"; }
+                @Override public String generate(String role, String sys, String user, boolean jsonMode) {
+                    throw new LlmException("API key not valid", 400, false);
+                }
+            };
+            ClauseState state = ClauseState.createNew("Sample Internship Offer", sampleDoc);
+            AgentLogger logger = new AgentLogger(state);
+            FallbackLlmClient fallbackClient = new FallbackLlmClient(failingPrimary, new RuleBasedClient(), state, logger);
+
+            boolean done = new SwarmRunner(
+                new OrchestratorAgent(fallbackClient, logger, store),
+                new AnalystAgent(fallbackClient, logger),
+                new CriticAgent(fallbackClient, logger),
+                new SynthesizerAgent(fallbackClient, logger, store),
+                store,
+                logger,
+                () -> false
+            ).runAll(state, reportPath);
+
+            assertEq(true, done, "fallback completed cleanly");
+            assertEq(true, fallbackClient.isUsingFallback(), "fallback engaged on error");
+            assertEq("OFFLINE_RULE_BASED", state.getAnalysisMode(), "analysisMode set to OFFLINE_RULE_BASED");
+            assertEq("", state.getLastError(), "visitor-facing lastError stays empty");
+            assertEq(6, state.getClauses().size(), "all 6 sample clauses extracted");
+
+            Map<Rating, Integer> counts = state.countRatings();
+            assertEq(2, counts.get(Rating.SAFE), "2 SAFE clauses (stipend + mentorship)");
+            assertEq(4, counts.get(Rating.RISKY), "4 RISKY clauses (exit, non-compete, IP, unpaid termination)");
+            assertEq("ALL_SIGNALS_CLOSED", state.getConvergenceReason(), "converged cleanly");
+
+            String report = Files.readString(reportPath, StandardCharsets.UTF_8);
+            assertTrue(report.contains("Offline rule-based mode"), "report labeled Offline rule-based mode");
+            assertTrue(report.contains("exit penalty") || report.contains("penalty"), "exit penalty covered");
+            assertTrue(report.contains("non-compete"), "non-compete covered");
+
+            // Check delayed stipend + long hours rules explicitly
+            ClauseState extra = ClauseState.createNew("Extra Rules",
+                "1. Payment Timing: Stipend will be paid within 60 days after completion of the project.\n\n"
+                    + "2. Working Hours: Intern must work 12 hours daily with mandatory weekend shifts and no extra pay."
+            );
+            AgentLogger extraLog = new AgentLogger(extra);
+            RuleBasedClient rb = new RuleBasedClient();
+            new SwarmRunner(
+                new OrchestratorAgent(rb, extraLog, store),
+                new AnalystAgent(rb, extraLog),
+                new CriticAgent(rb, extraLog),
+                new SynthesizerAgent(rb, extraLog, store),
+                store,
+                extraLog,
+                () -> false
+            ).runAll(extra, reportPath);
+            assertEq(Rating.CHECK, extra.getLatestAnalysis(1).ratingEnum(), "delayed stipend flagged CHECK");
+            assertEq(Rating.RISKY, extra.getLatestAnalysis(2).ratingEnum(), "extreme long hours flagged RISKY");
+        } finally {
+            Files.deleteIfExists(reportPath);
+            store.deleteIfExists();
+            Files.deleteIfExists(tmp);
+        }
+    }
+
     private static void testWebServerFlow() throws Exception {
         LlmClient stub = new LlmClient() {
             @Override
@@ -258,9 +330,14 @@ public final class ClauseClearTest {
             assertEq(200, idx.statusCode(), "GET / 200");
             HttpResponse<String> health = http.send(HttpRequest.newBuilder(URI.create(base + "/health")).GET().build(), HttpResponse.BodyHandlers.ofString());
             assertEq(200, health.statusCode(), "GET /health 200");
-            assertEq(true, Json.asBoolean(Json.parseObject(health.body()), "ok", false), "health ok=true");
+            Map<String, Object> healthObj = Json.parseObject(health.body());
+            assertEq("ok", Json.asString(healthObj, "status", ""), "health status=ok");
+            assertEq(true, healthObj.get("geminiKeyPresent") instanceof Boolean, "geminiKeyPresent is boolean");
+            assertEq(2, healthObj.size(), "/health only returns status and geminiKeyPresent");
             assertEq("nosniff", idx.headers().firstValue("X-Content-Type-Options").orElse(""), "nosniff set");
             assertTrue(idx.body().contains("Try Sample Offer"), "sample button rendered");
+            assertTrue(idx.body().contains("Offline rule-based mode"), "offline mode label present");
+            assertTrue(!idx.body().contains("GEMINI_API_KEY is not set in the server environment"), "missing-key banner removed");
             assertTrue(idx.body().contains("Blackboard (state.json)"), "blackboard tab rendered");
             assertTrue(idx.body().contains("Typed Signal Ledger"), "signal ledger panel rendered");
             assertTrue(idx.body().contains("data-theme=\"light\""), "light editorial theme default");

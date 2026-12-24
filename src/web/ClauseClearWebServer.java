@@ -8,7 +8,7 @@ import agents.SwarmRunner;
 import agents.SynthesizerAgent;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import llm.GeminiClient;
+import llm.FallbackLlmClient;
 import llm.LlmClient;
 import state.ClauseState;
 import state.Json;
@@ -55,11 +55,11 @@ public final class ClauseClearWebServer {
     private volatile String activeError = "";
 
     public ClauseClearWebServer(int port, StateStore store, Path defaultReportPath) {
-        this("127.0.0.1", port, store, defaultReportPath, GeminiClient::new);
+        this("127.0.0.1", port, store, defaultReportPath, FallbackLlmClient::new);
     }
 
     public ClauseClearWebServer(String host, int port, StateStore store, Path defaultReportPath) {
-        this(host, port, store, defaultReportPath, GeminiClient::new);
+        this(host, port, store, defaultReportPath, FallbackLlmClient::new);
     }
 
     public ClauseClearWebServer(int port, StateStore store, Path defaultReportPath, ClientFactory clientFactory) {
@@ -118,7 +118,10 @@ public final class ClauseClearWebServer {
             sendJson(exchange, 405, Map.of("error", "Method not allowed"));
             return;
         }
-        sendJson(exchange, 200, Map.of("ok", true, "running", running.get()));
+        Map<String, Object> body = Json.object();
+        body.put("status", "ok");
+        body.put("geminiKeyPresent", isApiKeyConfigured());
+        sendJson(exchange, 200, body);
     }
 
     private void handleIndex(HttpExchange exchange) throws IOException {
@@ -148,11 +151,14 @@ public final class ClauseClearWebServer {
         Map<String, Object> payload = Json.object();
         payload.put("running", running.get());
         payload.put("stopRequested", stopRequested.get());
-        payload.put("activeError", activeError);
-        payload.put("hasApiKey", isApiKeyConfigured());
+        payload.put("activeError", sanitizeVisitorError(activeError));
+        payload.put("geminiKeyPresent", isApiKeyConfigured());
+        payload.put("defaultMode", isApiKeyConfigured() ? FallbackLlmClient.MODE_GEMINI : FallbackLlmClient.MODE_OFFLINE);
         payload.put("stateFile", store.getStatePath().getFileName().toString());
         if (state != null) {
-            payload.put("state", state.toMap(false));
+            Map<String, Object> snap = state.toMap(false);
+            snap.put("lastError", sanitizeVisitorError(Json.asString(snap, "lastError", "")));
+            payload.put("state", snap);
             payload.put("unfinished", state.isUnfinished());
         } else {
             payload.put("state", null);
@@ -349,7 +355,9 @@ public final class ClauseClearWebServer {
                 );
                 runner.runAll(state, reportPath);
             } catch (Exception e) {
-                activeError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                String raw = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                System.err.println("[Server] Analysis error: " + raw);
+                activeError = sanitizeVisitorError(raw);
                 state.setLastError(activeError);
                 try {
                     store.save(state);
@@ -374,6 +382,17 @@ public final class ClauseClearWebServer {
     private static boolean isApiKeyConfigured() {
         String key = System.getenv("GEMINI_API_KEY");
         return key != null && !key.isBlank();
+    }
+
+    private static String sanitizeVisitorError(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String lower = raw.toLowerCase();
+        if (lower.contains("gemini_api_key") || lower.contains("api key") || lower.contains("api_key")) {
+            return "";
+        }
+        return raw;
     }
 
     private static void addSecurityHeaders(HttpExchange exchange) {
@@ -1155,6 +1174,7 @@ public final class ClauseClearWebServer {
                 </div>
               </div>
               <div class="topbar-right">
+                <span id="modePill" class="status-pill">Offline rule-based mode</span>
                 <span id="statusPill" class="status-pill"><span class="status-dot"></span><span id="statusLabel">IDLE</span></span>
                 <button id="themeBtn" class="ghost" type="button" aria-label="Toggle color theme">Dark Mode</button>
               </div>
@@ -1203,7 +1223,6 @@ public final class ClauseClearWebServer {
                 </div>
               </div>
 
-              <div id="apiNotice" class="alert info" hidden></div>
               <div id="errorText" class="alert" role="alert" hidden></div>
             </aside>
 
@@ -1289,10 +1308,10 @@ public final class ClauseClearWebServer {
                     <button id="dlStateBtn" class="ghost" type="button" disabled>Download state.json</button>
                   </div>
                   <div class="bb-grid">
+                    <div class="bb-stat"><div class="k">Analysis Mode</div><div id="bbMode" class="v">-</div></div>
                     <div class="bb-stat"><div class="k">Convergence</div><div id="bbReason" class="v">-</div></div>
                     <div class="bb-stat"><div class="k">Open Signals</div><div id="bbOpen" class="v">0</div></div>
-                    <div class="bb-stat"><div class="k">Addressed</div><div id="bbAddressed" class="v">0</div></div>
-                    <div class="bb-stat"><div class="k">Disclosed</div><div id="bbDisclosed" class="v">0</div></div>
+                    <div class="bb-stat"><div class="k">Closed Signals</div><div id="bbClosed" class="v">0</div></div>
                   </div>
                   <div class="conv-bar" aria-label="Signal convergence bar">
                     <div id="cAddressed" class="conv-addressed" style="width:0%"></div>
@@ -1323,6 +1342,7 @@ public final class ClauseClearWebServer {
 
             const els = {
               themeBtn: document.getElementById("themeBtn"),
+              modePill: document.getElementById("modePill"),
               pill: document.getElementById("statusPill"),
               pillLabel: document.getElementById("statusLabel"),
               persistLabel: document.getElementById("persistLabel"),
@@ -1337,7 +1357,6 @@ public final class ClauseClearWebServer {
               resume: document.getElementById("resumeBtn"),
               stop: document.getElementById("stopBtn"),
               reset: document.getElementById("resetBtn"),
-              apiNotice: document.getElementById("apiNotice"),
               err: document.getElementById("errorText"),
               stepSplit: document.getElementById("stepSplit"),
               stepAnalyze: document.getElementById("stepAnalyze"),
@@ -1356,10 +1375,10 @@ public final class ClauseClearWebServer {
               tcClauses: document.getElementById("tcClauses"),
               tcLogs: document.getElementById("tcLogs"),
               tcSignals: document.getElementById("tcSignals"),
+              bbMode: document.getElementById("bbMode"),
               bbReason: document.getElementById("bbReason"),
               bbOpen: document.getElementById("bbOpen"),
-              bbAddressed: document.getElementById("bbAddressed"),
-              bbDisclosed: document.getElementById("bbDisclosed"),
+              bbClosed: document.getElementById("bbClosed"),
               cAddressed: document.getElementById("cAddressed"),
               cDisclosed: document.getElementById("cDisclosed"),
               cOpen: document.getElementById("cOpen"),
@@ -1825,12 +1844,10 @@ public final class ClauseClearWebServer {
                 els.pill.className = "status-pill" + (isRunning ? " live" : (s && s.status === "COMPLETED" ? " done" : ""));
                 renderStepper(s ? s.status : "CREATED");
 
-                if (!payload.hasApiKey && !isRunning) {
-                  els.apiNotice.textContent = "GEMINI_API_KEY is not set in the server environment. Set it before starting an analysis (free tier supported).";
-                  els.apiNotice.hidden = false;
-                } else {
-                  els.apiNotice.hidden = true;
-                }
+                const activeMode = (s && s.analysisMode) ? s.analysisMode : (payload.defaultMode || "OFFLINE_RULE_BASED");
+                const isOffline = activeMode === "OFFLINE_RULE_BASED";
+                els.modePill.textContent = isOffline ? "Offline rule-based mode" : "Gemini AI mode";
+                els.modePill.className = "status-pill" + (isOffline ? " live" : " done");
 
                 const errMsg = payload.activeError || (s && s.lastError) || "";
                 if (errMsg) { els.err.textContent = errMsg; els.err.hidden = false; }
@@ -1858,10 +1875,10 @@ public final class ClauseClearWebServer {
                   const discS = sc.DISCLOSED || 0;
                   const totS = openS + addrS + discS;
                   els.tcSignals.textContent = String(totS);
+                  els.bbMode.textContent = isOffline ? "Offline rule-based" : "Gemini AI";
                   els.bbReason.textContent = s.convergenceReason || (isRunning ? "IN_PROGRESS" : "IDLE");
                   els.bbOpen.textContent = String(openS);
-                  els.bbAddressed.textContent = String(addrS);
-                  els.bbDisclosed.textContent = String(discS);
+                  els.bbClosed.textContent = String(addrS + discS);
                   els.cAddressed.style.width = totS ? ((addrS / totS) * 100) + "%" : "0%";
                   els.cDisclosed.style.width = totS ? ((discS / totS) * 100) + "%" : "0%";
                   els.cOpen.style.width = totS ? ((openS / totS) * 100) + "%" : "0%";
@@ -1892,10 +1909,10 @@ public final class ClauseClearWebServer {
                   els.tcClauses.textContent = "0";
                   els.tcLogs.textContent = "0";
                   els.tcSignals.textContent = "0";
+                  els.bbMode.textContent = isOffline ? "Offline rule-based" : "Gemini AI";
                   els.bbReason.textContent = "-";
                   els.bbOpen.textContent = "0";
-                  els.bbAddressed.textContent = "0";
-                  els.bbDisclosed.textContent = "0";
+                  els.bbClosed.textContent = "0";
                   els.cAddressed.style.width = "0%";
                   els.cDisclosed.style.width = "0%";
                   els.cOpen.style.width = "0%";

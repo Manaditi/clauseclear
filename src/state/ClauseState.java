@@ -311,6 +311,7 @@ public final class ClauseState {
     private int maxRounds = MAX_ROUNDS;
     private String lastError = "";
     private String convergenceReason = "";
+    private String analysisMode = "GEMINI";
     private String reportPath = "report.md";
     private String createdAt;
     private String updatedAt;
@@ -386,6 +387,13 @@ public final class ClauseState {
 
     public synchronized void setConvergenceReason(String convergenceReason) {
         this.convergenceReason = convergenceReason == null ? "" : convergenceReason;
+        touch();
+    }
+
+    public synchronized String getAnalysisMode() { return analysisMode; }
+
+    public synchronized void setAnalysisMode(String analysisMode) {
+        this.analysisMode = (analysisMode == null || analysisMode.isBlank()) ? "GEMINI" : analysisMode.trim();
         touch();
     }
 
@@ -571,6 +579,7 @@ public final class ClauseState {
         m.put("maxRounds", maxRounds);
         m.put("lastError", lastError);
         m.put("convergenceReason", convergenceReason);
+        m.put("analysisMode", analysisMode);
         m.put("reportPath", reportPath);
         m.put("createdAt", createdAt);
         m.put("updatedAt", updatedAt);
@@ -645,6 +654,7 @@ public final class ClauseState {
         state.maxRounds = Math.min(MAX_ROUNDS, Math.max(1, Json.asInt(root, "maxRounds", MAX_ROUNDS)));
         state.lastError = Json.asString(root, "lastError", "");
         state.convergenceReason = Json.asString(root, "convergenceReason", "");
+        state.analysisMode = Json.asString(root, "analysisMode", "GEMINI");
         state.reportPath = Json.asString(root, "reportPath", "report.md");
         String now = Instant.now().toString();
         state.createdAt = Json.asString(root, "createdAt", now);

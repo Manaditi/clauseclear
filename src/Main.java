@@ -4,7 +4,7 @@ import agents.CriticAgent;
 import agents.OrchestratorAgent;
 import agents.SwarmRunner;
 import agents.SynthesizerAgent;
-import llm.GeminiClient;
+import llm.FallbackLlmClient;
 import llm.LlmException;
 import state.ClauseState;
 import state.StateStore;
@@ -136,15 +136,17 @@ public final class Main {
         AtomicBoolean stopRequested = new AtomicBoolean(false);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> stopRequested.set(true)));
 
-        GeminiClient gemini = new GeminiClient(state, store, logger);
-        logger.system("Using Gemini model: " + gemini.modelName() + " (max " + state.getMaxRounds() + " rounds)");
+        FallbackLlmClient client = new FallbackLlmClient(state, store, logger);
+        logger.system("Active engine: " + client.modelName()
+            + ("OFFLINE_RULE_BASED".equals(state.getAnalysisMode()) ? " (Offline rule-based mode)" : " (Gemini AI swarm)")
+            + ", max " + state.getMaxRounds() + " rounds");
         store.save(state);
 
         SwarmRunner runner = new SwarmRunner(
-            new OrchestratorAgent(gemini, logger, store),
-            new AnalystAgent(gemini, logger),
-            new CriticAgent(gemini, logger),
-            new SynthesizerAgent(gemini, logger, store),
+            new OrchestratorAgent(client, logger, store),
+            new AnalystAgent(client, logger),
+            new CriticAgent(client, logger),
+            new SynthesizerAgent(client, logger, store),
             store,
             logger,
             stopRequested::get
@@ -161,11 +163,22 @@ public final class Main {
             shutdown.countDown();
         }));
         server.start();
+        boolean keyPresent = isGeminiKeyPresent();
         System.out.println("ClauseClear Web UI running at http://" + server.getHost() + ":" + server.getPort());
         System.out.println("State file : " + store.getStatePath());
         System.out.println("Report out : " + reportPath.toAbsolutePath().normalize());
+        if (!keyPresent) {
+            System.err.println("[Server] GEMINI_API_KEY is not set; defaulting to Offline rule-based mode.");
+        } else {
+            System.out.println("Mode       : Gemini AI swarm (rule-based fallback enabled)");
+        }
         System.out.println("Press Ctrl+C to stop.");
         shutdown.await();
+    }
+
+    private static boolean isGeminiKeyPresent() {
+        String key = System.getenv("GEMINI_API_KEY");
+        return key != null && !key.isBlank();
     }
 
     private static String resolveDefaultHost() {

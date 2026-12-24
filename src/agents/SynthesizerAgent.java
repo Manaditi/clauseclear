@@ -125,6 +125,10 @@ public final class SynthesizerAgent {
         sb.append("> **Disclaimer:** ClauseClear explains contract text for educational purposes and is **not legal advice**. ")
             .append("Verify India-specific legal rights and exact citations in **Irys** or with a qualified lawyer before signing.\n\n");
         sb.append("- **Generated at:** `").append(Instant.now()).append("`\n");
+        String modeLabel = "OFFLINE_RULE_BASED".equalsIgnoreCase(state.getAnalysisMode())
+            ? "Offline rule-based mode"
+            : "Gemini AI swarm";
+        sb.append("- **Analysis mode:** `").append(modeLabel).append("`\n");
         sb.append("- **Model:** `").append(modelName).append("`\n");
         sb.append("- **Summary:** `SAFE: ").append(counts.get(Rating.SAFE))
             .append("` · `CHECK: ").append(counts.get(Rating.CHECK))
