@@ -47,7 +47,8 @@ public final class Main {
         boolean autoResume = false;
         boolean statusOnly = false;
         boolean webMode = false;
-        int port = 8080;
+        String host = resolveDefaultHost();
+        int port = resolveDefaultPort();
 
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
@@ -60,6 +61,7 @@ public final class Main {
                 case "--resume" -> autoResume = true;
                 case "--status" -> statusOnly = true;
                 case "--web" -> webMode = true;
+                case "--host" -> host = requireArg(args, ++i, "--host");
                 case "--port" -> port = Integer.parseInt(requireArg(args, ++i, "--port"));
                 case "--help", "-h" -> {
                     printHelp();
@@ -76,7 +78,7 @@ public final class Main {
         StateStore store = new StateStore(statePath);
 
         if (webMode) {
-            runWeb(port, store, reportPath);
+            runWeb(host, port, store, reportPath);
             return;
         }
 
@@ -151,19 +153,36 @@ public final class Main {
         runner.runAll(state, reportPath);
     }
 
-    private static void runWeb(int port, StateStore store, Path reportPath) throws InterruptedException {
-        ClauseClearWebServer server = new ClauseClearWebServer(port, store, reportPath);
+    private static void runWeb(String host, int port, StateStore store, Path reportPath) throws InterruptedException {
+        ClauseClearWebServer server = new ClauseClearWebServer(host, port, store, reportPath);
         CountDownLatch shutdown = new CountDownLatch(1);
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             server.stop();
             shutdown.countDown();
         }));
         server.start();
-        System.out.println("ClauseClear Web UI running at http://127.0.0.1:" + server.getPort());
+        System.out.println("ClauseClear Web UI running at http://" + server.getHost() + ":" + server.getPort());
         System.out.println("State file : " + store.getStatePath());
         System.out.println("Report out : " + reportPath.toAbsolutePath().normalize());
         System.out.println("Press Ctrl+C to stop.");
         shutdown.await();
+    }
+
+    private static String resolveDefaultHost() {
+        String env = System.getenv("HOST");
+        return (env == null || env.isBlank()) ? "127.0.0.1" : env.trim();
+    }
+
+    private static int resolveDefaultPort() {
+        String env = System.getenv("PORT");
+        if (env == null || env.isBlank()) {
+            return 8080;
+        }
+        try {
+            return Integer.parseInt(env.trim());
+        } catch (NumberFormatException e) {
+            return 8080;
+        }
     }
 
     private static String promptMultilineDocument(BufferedReader reader) throws IOException {
@@ -221,8 +240,9 @@ public final class Main {
               --resume                Automatically resume an unfinished state.json
               --new, --reset          Start a fresh review (overwrite state.json)
               --status                Show current state.json progress and exit
-              --web                   Launch live web UI (default port 8080)
-              --port <number>         Custom port for --web (default: 8080)
+              --web                   Launch live web UI (default 127.0.0.1:8080)
+              --host <address>        Bind host for --web (or HOST env; default: 127.0.0.1)
+              --port <number>         Custom port for --web (or PORT env; default: 8080)
               --state <path>          Custom state JSON path (default: state.json)
               --report <path>         Custom Markdown report path (default: report.md)
               -h, --help              Show this help message

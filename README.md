@@ -1,5 +1,7 @@
 # ClauseClear — Student Document Checker
 
+[![ClauseClear CI](https://github.com/Manaditi/clauseclear/actions/workflows/ci.yml/badge.svg)](https://github.com/Manaditi/clauseclear/actions/workflows/ci.yml)
+
 Students sign internship offer letters, hostel agreements, and college forms without understanding risky clauses. ClauseClear turns dense legal text into a **Safe / Check / Risky** traffic-light report, plain-English explanations, and polite questions to ask before signing — powered by a **pure-Java multi-agent swarm** with persistent, resumable shared state.
 
 Built for the **IRYS Prove & Build competition (Hack2skill), Challenge 02 — Build & Contribute** (submission deadline: **1 January 2027**).
@@ -168,17 +170,35 @@ java -cp out Main --file samples/sample-internship-offer.txt --title "Sample Int
 
 This prints live `[Orchestrator]`, `[Analyst]`, `[Critic]`, and `[Synthesizer]` logs and writes `report.md` + `state.json`.
 
-Flags: `--file <path>`, `--text <text>`, `--title <text>`, `--resume`, `--new`, `--status`, `--state <path>`, `--report <path>`, `--web`, `--port <number>`.
+Flags: `--file <path>`, `--text <text>`, `--title <text>`, `--resume`, `--new`, `--status`, `--state <path>`, `--report <path>`, `--web`, `--host <address>`, `--port <number>`.
 
-### 4. Launch the Web UI
+### 4. Launch the Web UI locally
 
 ```bash
 java -cp out Main --web --port 8080
 ```
 
-Open `http://127.0.0.1:8080`, click **Load Sample Internship Offer** (or paste/upload any `.txt`/`.md` agreement), and watch the **Safe / Check / Risky** cards, live agent logs, and final `report.md` update in real time.
+Open `http://127.0.0.1:8080`, click **Try Sample Offer** (or paste/upload any `.txt`/`.md` agreement), and watch the **Safe / Check / Risky** cards, live agent logs, Blackboard signals, and final `report.md` update in real time.
 
-### 5. Run Automated Tests (No API Key Needed)
+### 5. Deploy Live (Railway / Render / Fly.io)
+
+ClauseClear ships with a multi-stage [`Dockerfile`](Dockerfile) (Eclipse Temurin 21, non-root user, `/health` probe) and GitHub Actions CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+
+1. Connect `https://github.com/Manaditi/clauseclear` to **Railway**, **Render**, or **Fly.io** (each detects `Dockerfile` automatically).
+2. Add your secret environment variable:
+   - `GEMINI_API_KEY` (required — get a free key from Google AI Studio; never commit it).
+   - Optional: `GEMINI_MODEL`, `GEMINI_WORKER_MODEL`, `GEMINI_REVIEWER_MODEL`.
+3. Optionally mount a persistent volume at `/app/data` so `state.json` and `report.md` survive container restarts.
+4. `HOST=0.0.0.0` and `PORT` (injected automatically by the host) bind the server cleanly with health check `GET /health`.
+
+Test the Docker build locally anytime:
+
+```bash
+docker build -t clauseclear .
+docker run --rm -p 8080:8080 -e GEMINI_API_KEY="your-key" clauseclear
+```
+
+### 6. Run Automated Tests (No API Key Needed)
 
 **Windows PowerShell:**
 ```powershell

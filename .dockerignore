@@ -1,0 +1,14 @@
+.git
+.github
+out
+test-out
+test
+state.json
+state.json.tmp
+report.md
+report.md.tmp
+.env
+.env.*
+!.env.example
+README.md
+LICENSE

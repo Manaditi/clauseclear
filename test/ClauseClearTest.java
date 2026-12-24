@@ -256,6 +256,9 @@ public final class ClauseClearTest {
         try {
             HttpResponse<String> idx = http.send(HttpRequest.newBuilder(URI.create(base + "/")).GET().build(), HttpResponse.BodyHandlers.ofString());
             assertEq(200, idx.statusCode(), "GET / 200");
+            HttpResponse<String> health = http.send(HttpRequest.newBuilder(URI.create(base + "/health")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEq(200, health.statusCode(), "GET /health 200");
+            assertEq(true, Json.asBoolean(Json.parseObject(health.body()), "ok", false), "health ok=true");
             assertEq("nosniff", idx.headers().firstValue("X-Content-Type-Options").orElse(""), "nosniff set");
             assertTrue(idx.body().contains("Try Sample Offer"), "sample button rendered");
             assertTrue(idx.body().contains("Blackboard (state.json)"), "blackboard tab rendered");

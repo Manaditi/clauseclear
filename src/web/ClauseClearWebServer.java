@@ -55,21 +55,34 @@ public final class ClauseClearWebServer {
     private volatile String activeError = "";
 
     public ClauseClearWebServer(int port, StateStore store, Path defaultReportPath) {
-        this(port, store, defaultReportPath, GeminiClient::new);
+        this("127.0.0.1", port, store, defaultReportPath, GeminiClient::new);
+    }
+
+    public ClauseClearWebServer(String host, int port, StateStore store, Path defaultReportPath) {
+        this(host, port, store, defaultReportPath, GeminiClient::new);
     }
 
     public ClauseClearWebServer(int port, StateStore store, Path defaultReportPath, ClientFactory clientFactory) {
+        this("127.0.0.1", port, store, defaultReportPath, clientFactory);
+    }
+
+    public ClauseClearWebServer(String host, int port, StateStore store, Path defaultReportPath, ClientFactory clientFactory) {
         this.store = store;
         this.defaultReportPath = defaultReportPath;
         this.clientFactory = clientFactory;
+        String bindHost = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
         try {
-            this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 0);
+            this.server = HttpServer.create(new InetSocketAddress(bindHost, port), 0);
         } catch (IOException e) {
-            throw new IllegalStateException("Failed to bind web server on port " + port + ": " + e.getMessage(), e);
+            throw new IllegalStateException("Failed to bind web server on " + bindHost + ":" + port + ": " + e.getMessage(), e);
         }
         this.httpExecutor = Executors.newVirtualThreadPerTaskExecutor();
         this.server.setExecutor(httpExecutor);
         registerRoutes();
+    }
+
+    public String getHost() {
+        return server.getAddress().getHostString();
     }
 
     public int getPort() {
@@ -88,6 +101,7 @@ public final class ClauseClearWebServer {
 
     private void registerRoutes() {
         server.createContext("/", this::handleIndex);
+        server.createContext("/health", this::handleHealth);
         server.createContext("/api/state", this::handleState);
         server.createContext("/api/state/download", this::handleStateDownload);
         server.createContext("/api/logs", this::handleLogs);
@@ -97,6 +111,14 @@ public final class ClauseClearWebServer {
         server.createContext("/api/resume", this::handleResume);
         server.createContext("/api/stop", this::handleStop);
         server.createContext("/api/reset", this::handleReset);
+    }
+
+    private void handleHealth(HttpExchange exchange) throws IOException {
+        if (!"GET".equalsIgnoreCase(exchange.getRequestMethod())) {
+            sendJson(exchange, 405, Map.of("error", "Method not allowed"));
+            return;
+        }
+        sendJson(exchange, 200, Map.of("ok", true, "running", running.get()));
     }
 
     private void handleIndex(HttpExchange exchange) throws IOException {

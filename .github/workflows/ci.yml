@@ -1,0 +1,33 @@
+name: ClauseClear CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Compile ClauseClear (strict warnings)
+        run: |
+          mkdir -p out test-out
+          javac -encoding UTF-8 --release 21 -Xlint:all -Werror -d out \
+            src/state/*.java src/llm/*.java src/agents/*.java src/web/*.java src/Main.java
+
+      - name: Compile and run automated tests
+        run: |
+          javac -encoding UTF-8 --release 21 -cp out -d test-out test/ClauseClearTest.java
+          java -cp out:test-out ClauseClearTest
