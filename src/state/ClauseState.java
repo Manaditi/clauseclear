@@ -76,9 +76,25 @@ public final class ClauseState {
         }
     }
 
-    public record ClauseItem(int id, String heading, String excerpt, String status) {
+    public record ClauseItem(int id, String heading, String excerpt, String status, int startOffset, int endOffset) {
+        public ClauseItem(int id, String heading, String excerpt, String status) {
+            this(id, heading, excerpt, status, -1, -1);
+        }
+
         public ClauseItem withStatus(ClauseStatus next) {
-            return new ClauseItem(id, heading, excerpt, next.name());
+            return new ClauseItem(id, heading, excerpt, next.name(), startOffset, endOffset);
+        }
+
+        public ClauseItem withSpan(int start, int end) {
+            return new ClauseItem(id, heading, excerpt, status, start, end);
+        }
+
+        public boolean hasSpan() {
+            return startOffset >= 0 && endOffset > startOffset;
+        }
+
+        public String spanLabel() {
+            return hasSpan() ? "chars " + startOffset + "-" + endOffset : "span unmapped";
         }
 
         public ClauseStatus statusEnum() {
@@ -91,6 +107,8 @@ public final class ClauseState {
             m.put("heading", heading);
             m.put("excerpt", excerpt);
             m.put("status", status);
+            m.put("startOffset", startOffset);
+            m.put("endOffset", endOffset);
             return m;
         }
 
@@ -99,7 +117,55 @@ public final class ClauseState {
                 Json.asInt(m, "id", 0),
                 Json.asString(m, "heading", ""),
                 Json.asString(m, "excerpt", ""),
-                Json.asString(m, "status", ClauseStatus.PENDING.name())
+                Json.asString(m, "status", ClauseStatus.PENDING.name()),
+                Json.asInt(m, "startOffset", -1),
+                Json.asInt(m, "endOffset", -1)
+            );
+        }
+    }
+
+    /**
+     * Typed blackboard signal tracking open operational gaps or caveats raised by the Critic.
+     * Supports defeasible closure: OPEN -> ADDRESSED (resolved in later round) or DISCLOSED (max-rounds closeout).
+     */
+    public record Signal(
+        String id,
+        int clauseId,
+        int roundOpened,
+        String severity,
+        String status,
+        String message,
+        String resolution
+    ) {
+        public boolean isOpen() {
+            return "OPEN".equalsIgnoreCase(status);
+        }
+
+        public Signal resolve(String nextStatus, String resolutionNote) {
+            return new Signal(id, clauseId, roundOpened, severity, nextStatus, message, resolutionNote);
+        }
+
+        Map<String, Object> toMap() {
+            Map<String, Object> m = Json.object();
+            m.put("id", id);
+            m.put("clauseId", clauseId);
+            m.put("roundOpened", roundOpened);
+            m.put("severity", severity);
+            m.put("status", status);
+            m.put("message", message);
+            m.put("resolution", resolution);
+            return m;
+        }
+
+        static Signal fromMap(Map<String, Object> m) {
+            return new Signal(
+                Json.asString(m, "id", ""),
+                Json.asInt(m, "clauseId", 0),
+                Json.asInt(m, "roundOpened", 1),
+                Json.asString(m, "severity", "OPERATIONAL"),
+                Json.asString(m, "status", "OPEN"),
+                Json.asString(m, "message", ""),
+                Json.asString(m, "resolution", "")
             );
         }
     }
@@ -244,12 +310,14 @@ public final class ClauseState {
     private int currentRound = 1;
     private int maxRounds = MAX_ROUNDS;
     private String lastError = "";
+    private String convergenceReason = "";
     private String reportPath = "report.md";
     private String createdAt;
     private String updatedAt;
     private final List<ClauseItem> clauses = new ArrayList<>();
     private final List<ClauseAnalysis> analyses = new ArrayList<>();
     private final List<CriticNote> criticNotes = new ArrayList<>();
+    private final List<Signal> signals = new ArrayList<>();
     private final List<LogEntry> logs = new ArrayList<>();
     private final Map<String, CacheEntry> llmCache = new LinkedHashMap<>();
 
@@ -311,6 +379,13 @@ public final class ClauseState {
 
     public synchronized void setLastError(String lastError) {
         this.lastError = lastError == null ? "" : lastError;
+        touch();
+    }
+
+    public synchronized String getConvergenceReason() { return convergenceReason; }
+
+    public synchronized void setConvergenceReason(String convergenceReason) {
+        this.convergenceReason = convergenceReason == null ? "" : convergenceReason;
         touch();
     }
 
@@ -403,6 +478,45 @@ public final class ClauseState {
         return false;
     }
 
+    public synchronized List<Signal> getSignals() {
+        return List.copyOf(signals);
+    }
+
+    public synchronized Signal openSignal(int clauseId, int round, String severity, String message) {
+        String id = "sig-" + (signals.size() + 1);
+        Signal sig = new Signal(id, clauseId, round, severity, "OPEN", message, "");
+        signals.add(sig);
+        touch();
+        return sig;
+    }
+
+    public synchronized int resolveSignalsForClause(int clauseId, String nextStatus, String resolutionNote) {
+        int changed = 0;
+        for (int i = 0; i < signals.size(); i++) {
+            Signal s = signals.get(i);
+            if (s.clauseId() == clauseId && s.isOpen()) {
+                signals.set(i, s.resolve(nextStatus, resolutionNote));
+                changed++;
+            }
+        }
+        if (changed > 0) {
+            touch();
+        }
+        return changed;
+    }
+
+    public synchronized Map<String, Integer> countSignals() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        counts.put("OPEN", 0);
+        counts.put("ADDRESSED", 0);
+        counts.put("DISCLOSED", 0);
+        for (Signal s : signals) {
+            String key = s.status() == null ? "OPEN" : s.status().toUpperCase();
+            counts.put(key, counts.getOrDefault(key, 0) + 1);
+        }
+        return counts;
+    }
+
     public synchronized Map<Rating, Integer> countRatings() {
         Map<Rating, Integer> counts = new LinkedHashMap<>();
         counts.put(Rating.SAFE, 0);
@@ -456,6 +570,7 @@ public final class ClauseState {
         m.put("currentRound", currentRound);
         m.put("maxRounds", maxRounds);
         m.put("lastError", lastError);
+        m.put("convergenceReason", convergenceReason);
         m.put("reportPath", reportPath);
         m.put("createdAt", createdAt);
         m.put("updatedAt", updatedAt);
@@ -466,6 +581,12 @@ public final class ClauseState {
         summary.put("CHECK", ratingCounts.get(Rating.CHECK));
         summary.put("RISKY", ratingCounts.get(Rating.RISKY));
         m.put("ratingCounts", summary);
+
+        Map<String, Object> sigCounts = Json.object();
+        for (Map.Entry<String, Integer> e : countSignals().entrySet()) {
+            sigCounts.put(e.getKey(), e.getValue());
+        }
+        m.put("signalCounts", sigCounts);
 
         List<Object> clauseList = Json.array();
         for (ClauseItem c : clauses) {
@@ -484,6 +605,12 @@ public final class ClauseState {
             criticList.add(n.toMap());
         }
         m.put("criticNotes", criticList);
+
+        List<Object> signalList = Json.array();
+        for (Signal s : signals) {
+            signalList.add(s.toMap());
+        }
+        m.put("signals", signalList);
 
         List<Object> logList = Json.array();
         for (LogEntry entry : logs) {
@@ -517,6 +644,7 @@ public final class ClauseState {
         state.currentRound = Math.max(1, Json.asInt(root, "currentRound", 1));
         state.maxRounds = Math.min(MAX_ROUNDS, Math.max(1, Json.asInt(root, "maxRounds", MAX_ROUNDS)));
         state.lastError = Json.asString(root, "lastError", "");
+        state.convergenceReason = Json.asString(root, "convergenceReason", "");
         state.reportPath = Json.asString(root, "reportPath", "report.md");
         String now = Instant.now().toString();
         state.createdAt = Json.asString(root, "createdAt", now);
@@ -541,6 +669,13 @@ public final class ClauseState {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> cast = (Map<String, Object>) raw;
                 state.criticNotes.add(CriticNote.fromMap(cast));
+            }
+        }
+        for (Object item : Json.asArray(root, "signals")) {
+            if (item instanceof Map<?, ?> raw) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> cast = (Map<String, Object>) raw;
+                state.signals.add(Signal.fromMap(cast));
             }
         }
         for (Object item : Json.asArray(root, "logs")) {

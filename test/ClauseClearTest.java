@@ -184,21 +184,31 @@ public final class ClauseClearTest {
         Path reportPath = tmp.resolve("report.md");
         StateStore store = new StateStore(statePath);
         try {
-            ClauseState s1 = ClauseState.createNew("Sample Offer", "Full doc text");
+            String docText = "Header. Rs 15,000 monthly stipend. Two-year ban across India. Pay Rs 50,000 if leaving early.";
+            ClauseState s1 = ClauseState.createNew("Sample Offer", docText);
             AgentLogger l1 = new AgentLogger(s1);
             boolean done1 = new SwarmRunner(new OrchestratorAgent(stub, l1, store), new AnalystAgent(stub, l1), new CriticAgent(stub, l1), new SynthesizerAgent(stub, l1, store), store, l1, stopFlag::get)
                 .runAll(s1, reportPath);
             assertEq(false, done1, "paused after clause 1");
+            assertEq("PAUSED_BY_USER", store.load().orElseThrow().getConvergenceReason(), "pause reason recorded");
             assertEq(1, analystCalls.get(), "1 analyst call before pause");
 
             stopFlag.set(false);
             ClauseState s2 = store.load().orElseThrow();
+            assertEq(8, s2.getClauses().get(0).startOffset(), "span start offset anchored in documentText");
+            assertEq(34, s2.getClauses().get(0).endOffset(), "span end offset anchored in documentText");
             AgentLogger l2 = new AgentLogger(s2);
             boolean done2 = new SwarmRunner(new OrchestratorAgent(stub, l2, store), new AnalystAgent(stub, l2), new CriticAgent(stub, l2), new SynthesizerAgent(stub, l2, store), store, l2, stopFlag::get)
                 .runAll(s2, reportPath);
             assertEq(true, done2, "resumed run completed");
             assertEq(6, analystCalls.get(), "R1:3 + R2:2 + R3:1 = 6");
             assertEq(6, criticCalls.get(), "6 critic calls");
+            assertEq("CLOSEOUT_MAX_ROUNDS", s2.getConvergenceReason(), "explicit closeout reason");
+
+            Map<String, Integer> sigCounts = s2.countSignals();
+            assertEq(0, sigCounts.get("OPEN"), "no OPEN signals remain after closeout");
+            assertEq(1, sigCounts.get("ADDRESSED"), "clause 3 signal ADDRESSED in round 2");
+            assertEq(3, sigCounts.get("DISCLOSED"), "clause 2 signals DISCLOSED at closeout");
 
             Map<Rating, Integer> counts = s2.countRatings();
             assertEq(1, counts.get(Rating.SAFE), "1 SAFE");
@@ -207,6 +217,9 @@ public final class ClauseClearTest {
 
             String report = Files.readString(reportPath);
             assertTrue(report.contains("## ClauseClear Audit Ledger"), "audit ledger present");
+            assertTrue(report.contains("### Typed Signal Ledger"), "signal ledger present");
+            assertTrue(report.contains("CLOSEOUT_MAX_ROUNDS"), "convergence reason in report");
+            assertTrue(report.contains("chars 8-34"), "span pointer in audit ledger");
             assertTrue(report.contains("not legal advice"), "disclaimer present");
             assertTrue(report.contains("Citation Verification Checklist (for Irys)"), "Irys checklist present");
         } finally {
@@ -245,6 +258,8 @@ public final class ClauseClearTest {
             assertEq(200, idx.statusCode(), "GET / 200");
             assertEq("nosniff", idx.headers().firstValue("X-Content-Type-Options").orElse(""), "nosniff set");
             assertTrue(idx.body().contains("Try Sample Offer"), "sample button rendered");
+            assertTrue(idx.body().contains("Blackboard (state.json)"), "blackboard tab rendered");
+            assertTrue(idx.body().contains("Typed Signal Ledger"), "signal ledger panel rendered");
             assertTrue(idx.body().contains("data-theme=\"light\""), "light editorial theme default");
             assertTrue(!idx.body().contains("innerHTML"), "zero innerHTML usage for XSS safety");
 
@@ -274,6 +289,7 @@ public final class ClauseClearTest {
                 if (stateObj != null && "COMPLETED".equals(Json.asString(stateObj, "status", ""))) {
                     Map<String, Object> rc = Json.asObject(stateObj, "ratingCounts");
                     assertEq(1, Json.asInt(rc, "RISKY", 0), "ratingCounts.RISKY=1");
+                    assertEq("ALL_SIGNALS_CLOSED", Json.asString(stateObj, "convergenceReason", ""), "web convergence reason");
                     done = true;
                     break;
                 }

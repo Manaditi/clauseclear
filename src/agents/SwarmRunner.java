@@ -62,6 +62,7 @@ public final class SwarmRunner {
             return true;
         } catch (RuntimeException | IOException e) {
             state.setLastError(e.getMessage());
+            state.setConvergenceReason("ERROR");
             logger.system("Run paused due to error: " + e.getMessage());
             try {
                 store.save(state);
@@ -136,19 +137,44 @@ public final class SwarmRunner {
                 if (note != null && note.needsRevision()) {
                     pending++;
                     state.updateClauseStatus(clause.id(), ClauseStatus.NEEDS_REVISION);
+                    int existingForRound = 0;
+                    for (ClauseState.Signal s : state.getSignals()) {
+                        if (s.clauseId() == clause.id() && s.roundOpened() == round) {
+                            existingForRound++;
+                        }
+                    }
+                    if (existingForRound == 0) {
+                        if (note.flaggedIssues().isEmpty()) {
+                            state.openSignal(clause.id(), round, "OPERATIONAL", note.rationale());
+                        } else {
+                            for (String issue : note.flaggedIssues()) {
+                                state.openSignal(clause.id(), round, "OPERATIONAL", issue);
+                            }
+                        }
+                    }
                 } else {
+                    int closed = state.resolveSignalsForClause(clause.id(), "ADDRESSED", "round-" + round + "-pass");
+                    if (closed > 0) {
+                        logger.critic("Resolved " + closed + " open signal(s) on clause " + clause.id() + ".");
+                    }
                     state.updateClauseStatus(clause.id(), ClauseStatus.APPROVED);
                 }
                 store.save(state);
             }
 
             if (pending == 0) {
-                logger.system("All " + clauses.size() + " clause(s) passed audit in round " + round + ".");
+                state.setConvergenceReason("ALL_SIGNALS_CLOSED");
+                logger.system("Converged (ALL_SIGNALS_CLOSED): all " + clauses.size() + " clause(s) passed audit in round " + round + ".");
                 break;
             }
             if (round == maxRounds) {
-                logger.system("Reached hard limit of " + maxRounds + " rounds with " + pending
-                    + " clause(s) still carrying critic caveats. Proceeding to synthesis.");
+                int disclosed = 0;
+                for (ClauseItem c : state.getClauses()) {
+                    disclosed += state.resolveSignalsForClause(c.id(), "DISCLOSED", "closeout-max-rounds");
+                }
+                state.setConvergenceReason("CLOSEOUT_MAX_ROUNDS");
+                logger.system("Closeout (CLOSEOUT_MAX_ROUNDS): reached hard limit of " + maxRounds + " rounds with "
+                    + pending + " clause(s) carrying caveats (" + disclosed + " signal(s) disclosed). Proceeding to synthesis.");
                 break;
             }
             state.setCurrentRound(round + 1);
@@ -162,7 +188,8 @@ public final class SwarmRunner {
 
     private boolean checkStop(ClauseState state) throws IOException {
         if (shouldStop.getAsBoolean()) {
-            logger.system("Stop requested. Saved progress to " + store.getStatePath().getFileName() + " for safe resume.");
+            state.setConvergenceReason("PAUSED_BY_USER");
+            logger.system("Stop requested (PAUSED_BY_USER). Saved progress to " + store.getStatePath().getFileName() + " for safe resume.");
             store.save(state);
             return true;
         }

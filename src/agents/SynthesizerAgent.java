@@ -130,22 +130,45 @@ public final class SynthesizerAgent {
             .append("` · `CHECK: ").append(counts.get(Rating.CHECK))
             .append("` · `RISKY: ").append(counts.get(Rating.RISKY)).append("`\n");
         sb.append("- **Rounds completed:** ").append(state.getCurrentRound()).append(" / ").append(state.getMaxRounds()).append("\n");
+        sb.append("- **Convergence reason:** `")
+            .append(state.getConvergenceReason().isBlank() ? "UNKNOWN" : state.getConvergenceReason())
+            .append("`\n");
+        Map<String, Integer> sigCounts = state.countSignals();
+        sb.append("- **Blackboard signals:** `OPEN: ").append(sigCounts.getOrDefault("OPEN", 0))
+            .append("` · `ADDRESSED: ").append(sigCounts.getOrDefault("ADDRESSED", 0))
+            .append("` · `DISCLOSED: ").append(sigCounts.getOrDefault("DISCLOSED", 0)).append("`\n");
         sb.append("- **Cached LLM calls in `state.json`:** ").append(state.getCacheSize()).append("\n\n");
 
-        sb.append("| # | Clause | Rating | Confidence | Critic Verdict |\n");
-        sb.append("|---|--------|--------|------------|----------------|\n");
+        sb.append("| # | Clause | Source Span | Rating | Confidence | Critic Verdict |\n");
+        sb.append("|---|--------|-------------|--------|------------|----------------|\n");
         Set<String> irysItems = new LinkedHashSet<>();
         for (ClauseItem c : state.getClauses()) {
             ClauseAnalysis a = state.getLatestAnalysis(c.id());
             CriticNote n = state.getLatestCriticNote(c.id());
             sb.append("| ").append(c.id())
                 .append(" | ").append(escapePipe(c.heading()))
+                .append(" | `").append(c.spanLabel()).append("`")
                 .append(" | `").append(a != null ? a.rating() : "n/a").append("`")
                 .append(" | ").append(a != null ? a.confidence() : "n/a")
                 .append(" | ").append(n != null ? n.verdict() : "n/a")
                 .append(" |\n");
             if (a != null) {
                 irysItems.addAll(a.verifyWithIrys());
+            }
+        }
+        if (!state.getSignals().isEmpty()) {
+            sb.append("\n### Typed Signal Ledger\n\n");
+            sb.append("| Signal | Clause | Round | Severity | Status | Issue | Resolution |\n");
+            sb.append("|--------|--------|-------|----------|--------|-------|------------|\n");
+            for (ClauseState.Signal s : state.getSignals()) {
+                sb.append("| `").append(s.id()).append("`")
+                    .append(" | ").append(s.clauseId())
+                    .append(" | ").append(s.roundOpened())
+                    .append(" | `").append(s.severity()).append("`")
+                    .append(" | `").append(s.status()).append("`")
+                    .append(" | ").append(escapePipe(s.message()))
+                    .append(" | `").append(s.resolution().isBlank() ? "-" : s.resolution()).append("`")
+                    .append(" |\n");
             }
         }
         if (!irysItems.isEmpty()) {

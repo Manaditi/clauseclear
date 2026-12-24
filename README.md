@@ -104,12 +104,16 @@ test/
 
 ---
 
-## How Persistent State Works
+## How Persistent State Works (Blackboard Architecture)
 
-- **Saved after every agent step:** `state.json` is written atomically via `state.json.tmp` and moved into place so crashes or `Ctrl+C` never corrupt saved progress.
-- **Exact resume:** On startup, if `state.json` holds an unfinished run, ClauseClear displays your progress (`Safe / Check / Risky` counts, round, cache size) and asks `Resume this review? [Y/n]`. Already-extracted clauses, `APPROVED` clauses, and already-completed `(clauseId, round)` items are skipped.
-- **Response caching:** `GeminiClient` hashes `(model, jsonMode, role, systemPrompt, userPrompt)` with SHA-256 and saves responses inside `state.json` so resumed runs spend zero duplicate API quota.
-- **Hard 3-round cap:** Even if the Critic keeps flagging caveats, review stops after round 3 and discloses unresolved flags transparently in `report.md`.
+Inspired by [`dl1683/irys-stateful-swarms`](https://github.com/dl1683/irys-stateful-swarms), ClauseClear treats `state.json` as an auditable **typed blackboard** rather than a throwaway chat log:
+
+- **Source pointers (character-level spans):** `OrchestratorAgent` attaches deterministic `startOffset`/`endOffset` spans pointing back into `documentText` so every finding traces to exact characters in the student's agreement.
+- **Typed Signal ledger (defeasible closure):** Every Critic `NEEDS_REVISION` issue opens an `OPERATIONAL` Signal (`OPEN`) that blocks clause approval until resolved. Passing a later round marks it `ADDRESSED`; hitting the 3-round cap explicitly transitions remaining items to `DISCLOSED` — nothing is silently dropped.
+- **Explicit convergence reason:** Every run records why it stopped (`ALL_SIGNALS_CLOSED`, `CLOSEOUT_MAX_ROUNDS`, `PAUSED_BY_USER`, or `ERROR`) in `state.json`, `report.md`, and the Web UI's **Blackboard** tab.
+- **Atomic step persistence & exact resume:** `state.json` is written atomically via `state.json.tmp` after every step. On restart, ClauseClear offers `Resume this review? [Y/n]` and skips already-completed work.
+- **SHA-256 LLM response cache:** `GeminiClient` hashes `(model, jsonMode, role, systemPrompt, userPrompt)` and persists responses inside `state.json` so resumed runs spend zero duplicate API quota.
+- **Optional tiered model routing (config, not code):** Set `GEMINI_WORKER_MODEL` for `Orchestrator`/`Analyst` (fast extraction) and `GEMINI_REVIEWER_MODEL` for `Critic`/`Synthesizer` (stronger review). Unset env vars fall back to `GEMINI_MODEL` (default `gemini-3.8-flash`).
 
 ---
 
@@ -128,7 +132,7 @@ ClauseClear pairs its local multi-agent Java swarm with **Irys** (deep research 
 
 ### Prerequisites
 - **JDK 21+** (built and tested with **JDK 26.0.2**).
-- A free **Google Gemini API key** from Google AI Studio set in `GEMINI_API_KEY` (never hardcoded). Optional: `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
+- A free **Google Gemini API key** from Google AI Studio set in `GEMINI_API_KEY` (never hardcoded). Optional: `GEMINI_MODEL` (default `gemini-3.8-flash`), `GEMINI_WORKER_MODEL`, and `GEMINI_REVIEWER_MODEL` for tiered routing.
 
 ### 1. Compile
 
@@ -185,6 +189,7 @@ java -cp "out;test-out" ClauseClearTest
 
 ---
 
-## Author
+## References & Author
 
-Manav Rana — first-year B.Tech CSE (AI & ML), Parul University.
+- Architecture inspired by [`dl1683/irys-stateful-swarms`](https://github.com/dl1683/irys-stateful-swarms) (blackboard index with source spans, typed signal-driven convergence, defeasible closure, and tiered model routing).
+- Built by **Manav Rana** — first-year B.Tech CSE (AI & ML), Parul University.

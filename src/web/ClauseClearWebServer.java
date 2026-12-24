@@ -1031,7 +1031,7 @@ public final class ClauseClearWebServer {
             .report-doc th { background: var(--surface-2); color: var(--muted); font-weight: 700; }
             .state-pre {
               margin: 0;
-              max-height: 500px;
+              max-height: 420px;
               overflow: auto;
               border: 1px solid var(--border);
               border-radius: var(--radius-sm);
@@ -1042,6 +1042,48 @@ public final class ClauseClearWebServer {
               line-height: 1.5;
               white-space: pre;
             }
+            .bb-grid {
+              display: grid;
+              grid-template-columns: repeat(4, minmax(0, 1fr));
+              gap: 10px;
+              margin-bottom: 14px;
+            }
+            @media (max-width: 720px) { .bb-grid { grid-template-columns: repeat(2, 1fr); } }
+            .bb-stat {
+              border: 1px solid var(--border);
+              border-radius: var(--radius-sm);
+              background: var(--surface-2);
+              padding: 10px 12px;
+            }
+            .bb-stat .k { font-size: 0.69rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+            .bb-stat .v { font-family: var(--mono); font-size: 1.05rem; font-weight: 700; margin-top: 2px; word-break: break-word; }
+            .sig-table {
+              width: 100%;
+              border-collapse: collapse;
+              font-size: 0.78rem;
+              margin: 0 0 14px;
+            }
+            .sig-table th, .sig-table td {
+              border: 1px solid var(--border);
+              padding: 7px 9px;
+              text-align: left;
+              vertical-align: top;
+            }
+            .sig-table th { background: var(--surface-2); color: var(--muted); font-weight: 700; }
+            .span-chip {
+              font-family: var(--mono);
+              font-size: 0.68rem;
+              color: var(--subtle);
+              border: 1px solid var(--border);
+              background: var(--surface-2);
+              border-radius: 5px;
+              padding: 1px 6px;
+            }
+            .conv-bar { height: 7px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; margin-bottom: 14px; display: flex; }
+            .conv-addressed { background: var(--safe); transition: width 0.3s ease; }
+            .conv-disclosed { background: var(--check); transition: width 0.3s ease; }
+            .conv-open { background: var(--risky); transition: width 0.3s ease; }
+            .bb-subtitle { font-size: 0.78rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin: 12px 0 6px; }
             .empty {
               border: 1.5px dashed var(--border);
               border-radius: var(--radius-sm);
@@ -1172,7 +1214,7 @@ public final class ClauseClearWebServer {
                     <button class="tab" role="tab" data-tab="clauses" aria-selected="true" type="button">Clauses<span id="tcClauses" class="tab-count">0</span></button>
                     <button class="tab" role="tab" data-tab="logs" aria-selected="false" type="button">Live Agent Feed<span id="tcLogs" class="tab-count">0</span></button>
                     <button class="tab" role="tab" data-tab="report" aria-selected="false" type="button">Report (report.md)</button>
-                    <button class="tab" role="tab" data-tab="state" aria-selected="false" type="button">State (state.json)</button>
+                    <button class="tab" role="tab" data-tab="state" aria-selected="false" type="button">Blackboard (state.json)<span id="tcSignals" class="tab-count">0</span></button>
                   </div>
                 </div>
 
@@ -1215,9 +1257,23 @@ public final class ClauseClearWebServer {
 
                 <div id="pane-state" class="tab-body" role="tabpanel" hidden>
                   <div class="toolbar">
-                    <span class="char-count">Saved atomically after every agent step (safe to stop &amp; resume)</span>
+                    <span class="char-count">Shared Blackboard · Span pointers, typed Signals, defeasible closure &amp; atomic state.json</span>
                     <button id="dlStateBtn" class="ghost" type="button" disabled>Download state.json</button>
                   </div>
+                  <div class="bb-grid">
+                    <div class="bb-stat"><div class="k">Convergence</div><div id="bbReason" class="v">-</div></div>
+                    <div class="bb-stat"><div class="k">Open Signals</div><div id="bbOpen" class="v">0</div></div>
+                    <div class="bb-stat"><div class="k">Addressed</div><div id="bbAddressed" class="v">0</div></div>
+                    <div class="bb-stat"><div class="k">Disclosed</div><div id="bbDisclosed" class="v">0</div></div>
+                  </div>
+                  <div class="conv-bar" aria-label="Signal convergence bar">
+                    <div id="cAddressed" class="conv-addressed" style="width:0%"></div>
+                    <div id="cDisclosed" class="conv-disclosed" style="width:0%"></div>
+                    <div id="cOpen" class="conv-open" style="width:0%"></div>
+                  </div>
+                  <div class="bb-subtitle">Typed Signal Ledger</div>
+                  <div id="signalWrap"></div>
+                  <div class="bb-subtitle">Raw state.json Snapshot</div>
                   <pre id="stateView" class="state-pre">No state.json yet.</pre>
                 </div>
               </div>
@@ -1271,6 +1327,15 @@ public final class ClauseClearWebServer {
               segSafe: document.getElementById("segSafe"),
               tcClauses: document.getElementById("tcClauses"),
               tcLogs: document.getElementById("tcLogs"),
+              tcSignals: document.getElementById("tcSignals"),
+              bbReason: document.getElementById("bbReason"),
+              bbOpen: document.getElementById("bbOpen"),
+              bbAddressed: document.getElementById("bbAddressed"),
+              bbDisclosed: document.getElementById("bbDisclosed"),
+              cAddressed: document.getElementById("cAddressed"),
+              cDisclosed: document.getElementById("cDisclosed"),
+              cOpen: document.getElementById("cOpen"),
+              signalWrap: document.getElementById("signalWrap"),
               clauses: document.getElementById("clauseList"),
               logs: document.getElementById("logList"),
               scrollBtn: document.getElementById("scrollBtn"),
@@ -1560,7 +1625,7 @@ public final class ClauseClearWebServer {
               const clauses = (s && s.clauses) || [];
               const analyses = latestByClause(s && s.analyses);
               const critics = latestByClause(s && s.criticNotes);
-              const sig = ratingFilter + "|" + clauses.map(c => {
+              const sig = ratingFilter + "|" + ((s && s.signals) ? s.signals.map(sg => sg.id + sg.status).join("") : "") + "|" + clauses.map(c => {
                 const a = analyses.get(c.id);
                 const n = critics.get(c.id);
                 return c.id + ":" + c.status + ":" + (a ? a.round + a.rating : "-") + ":" + (n ? n.round + n.verdict : "-");
@@ -1592,6 +1657,15 @@ public final class ClauseClearWebServer {
                 const badges = makeEl("div", "badge-row");
                 if (rating) badges.appendChild(makeEl("span", "badge " + rating, rating));
                 else badges.appendChild(makeEl("span", "badge", "PENDING"));
+                if (c.startOffset >= 0 && c.endOffset > c.startOffset) {
+                  badges.appendChild(makeEl("span", "span-chip", "chars " + c.startOffset + "-" + c.endOffset));
+                }
+                const cSignals = ((s && s.signals) || []).filter(sg => sg.clauseId === c.id);
+                if (cSignals.length) {
+                  const openCnt = cSignals.filter(sg => sg.status === "OPEN").length;
+                  badges.appendChild(makeEl("span", "badge " + (openCnt > 0 ? "NEEDS_REVISION" : "PASS"),
+                    openCnt > 0 ? openCnt + " open signal" : cSignals.length + " signal" + (cSignals.length > 1 ? "s" : "") + " closed"));
+                }
                 if (a && a.confidence) badges.appendChild(makeEl("span", "badge", a.confidence + " conf"));
                 if (n) badges.appendChild(makeEl("span", "badge " + n.verdict, "Critic: " + n.verdict));
                 top.appendChild(badges);
@@ -1674,6 +1748,35 @@ public final class ClauseClearWebServer {
               if (autoScroll) els.logs.scrollTop = els.logs.scrollHeight;
             }
 
+            function renderSignals(signals) {
+              els.signalWrap.textContent = "";
+              if (!signals.length) {
+                els.signalWrap.appendChild(makeEl("p", "char-count", "No gap signals opened — either review has not started or every clause passed Critic audit on round 1."));
+                return;
+              }
+              const table = makeEl("table", "sig-table");
+              const head = makeEl("tr");
+              for (const h of ["ID", "Clause", "Round", "Severity", "Status", "Issue", "Resolution"]) {
+                head.appendChild(makeEl("th", "", h));
+              }
+              table.appendChild(head);
+              for (const sg of signals) {
+                const tr = makeEl("tr");
+                tr.appendChild(makeEl("td", "", sg.id));
+                tr.appendChild(makeEl("td", "", "#" + sg.clauseId));
+                tr.appendChild(makeEl("td", "", String(sg.roundOpened)));
+                tr.appendChild(makeEl("td", "", sg.severity));
+                const stTd = makeEl("td");
+                const cls = sg.status === "ADDRESSED" ? "PASS" : (sg.status === "OPEN" ? "RISKY" : "CHECK");
+                stTd.appendChild(makeEl("span", "badge " + cls, sg.status));
+                tr.appendChild(stTd);
+                tr.appendChild(makeEl("td", "", sg.message));
+                tr.appendChild(makeEl("td", "", sg.resolution || "-"));
+                table.appendChild(tr);
+              }
+              els.signalWrap.appendChild(table);
+            }
+
             async function refresh() {
               try {
                 const res = await fetch("/api/state");
@@ -1721,6 +1824,21 @@ public final class ClauseClearWebServer {
                   els.tcLogs.textContent = String((s.logs || []).length);
                   els.docMeta.textContent = s.documentTitle || "";
 
+                  const sc = s.signalCounts || {};
+                  const openS = sc.OPEN || 0;
+                  const addrS = sc.ADDRESSED || 0;
+                  const discS = sc.DISCLOSED || 0;
+                  const totS = openS + addrS + discS;
+                  els.tcSignals.textContent = String(totS);
+                  els.bbReason.textContent = s.convergenceReason || (isRunning ? "IN_PROGRESS" : "IDLE");
+                  els.bbOpen.textContent = String(openS);
+                  els.bbAddressed.textContent = String(addrS);
+                  els.bbDisclosed.textContent = String(discS);
+                  els.cAddressed.style.width = totS ? ((addrS / totS) * 100) + "%" : "0%";
+                  els.cDisclosed.style.width = totS ? ((discS / totS) * 100) + "%" : "0%";
+                  els.cOpen.style.width = totS ? ((openS / totS) * 100) + "%" : "0%";
+                  renderSignals(s.signals || []);
+
                   if (totalRated > 0) {
                     els.segRisky.style.width = ((risky / totalRated) * 100) + "%";
                     els.segCheck.style.width = ((check / totalRated) * 100) + "%";
@@ -1745,6 +1863,15 @@ public final class ClauseClearWebServer {
                   els.mCache.textContent = "0";
                   els.tcClauses.textContent = "0";
                   els.tcLogs.textContent = "0";
+                  els.tcSignals.textContent = "0";
+                  els.bbReason.textContent = "-";
+                  els.bbOpen.textContent = "0";
+                  els.bbAddressed.textContent = "0";
+                  els.bbDisclosed.textContent = "0";
+                  els.cAddressed.style.width = "0%";
+                  els.cDisclosed.style.width = "0%";
+                  els.cOpen.style.width = "0%";
+                  renderSignals([]);
                   els.docMeta.textContent = "";
                   els.riskSummary.textContent = "No clauses reviewed yet";
                   els.segRisky.style.width = "0%";

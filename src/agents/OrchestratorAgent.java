@@ -84,12 +84,50 @@ public final class OrchestratorAgent {
             throw new IllegalStateException("Orchestrator failed to extract clauses", lastError);
         }
 
-        state.setClauses(clauses);
-        for (ClauseItem c : clauses) {
-            logger.orchestrator("Clause " + c.id() + ": " + c.heading());
+        List<ClauseItem> attached = attachSpans(clauses, state.getDocumentText());
+        state.setClauses(attached);
+        for (ClauseItem c : attached) {
+            logger.orchestrator("Clause " + c.id() + ": " + c.heading() + " (" + c.spanLabel() + ")");
         }
         store.save(state);
-        return clauses;
+        return attached;
+    }
+
+    static List<ClauseItem> attachSpans(List<ClauseItem> clauses, String documentText) {
+        if (documentText == null || documentText.isEmpty()) {
+            return clauses;
+        }
+        List<ClauseItem> out = new ArrayList<>(clauses.size());
+        int cursor = 0;
+        for (ClauseItem c : clauses) {
+            String excerpt = c.excerpt();
+            int start = documentText.indexOf(excerpt, cursor);
+            if (start < 0) {
+                start = documentText.indexOf(excerpt);
+            }
+            if (start < 0 && excerpt.length() >= 24) {
+                // Anchor on first 24 characters if trailing whitespace/punctuation differed slightly
+                String prefix = excerpt.substring(0, 24);
+                int prefixStart = documentText.indexOf(prefix, cursor);
+                if (prefixStart < 0) {
+                    prefixStart = documentText.indexOf(prefix);
+                }
+                if (prefixStart >= 0) {
+                    int end = Math.min(documentText.length(), prefixStart + excerpt.length());
+                    out.add(c.withSpan(prefixStart, end));
+                    cursor = Math.max(cursor, prefixStart);
+                    continue;
+                }
+            }
+            if (start >= 0) {
+                int end = start + excerpt.length();
+                out.add(c.withSpan(start, end));
+                cursor = Math.max(cursor, start);
+            } else {
+                out.add(c);
+            }
+        }
+        return out;
     }
 
     static List<ClauseItem> parseClauses(String rawJson) {

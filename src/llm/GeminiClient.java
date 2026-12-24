@@ -100,6 +100,27 @@ public final class GeminiClient implements LlmClient {
         return (env == null || env.isBlank()) ? DEFAULT_MODEL : env.trim();
     }
 
+    /**
+     * Optional tiered model routing inspired by stateful-swarm best practices:
+     * - GEMINI_WORKER_MODEL for Orchestrator & Analyst (fast/low-cost extraction)
+     * - GEMINI_REVIEWER_MODEL for Critic & Synthesizer (stronger skeptical review)
+     * Falls back to GEMINI_MODEL or DEFAULT_MODEL when unset.
+     */
+    public String resolveModelForRole(String role) {
+        if ("Critic".equalsIgnoreCase(role) || "Synthesizer".equalsIgnoreCase(role)) {
+            String reviewer = System.getenv("GEMINI_REVIEWER_MODEL");
+            if (reviewer != null && !reviewer.isBlank()) {
+                return reviewer.trim();
+            }
+        } else {
+            String worker = System.getenv("GEMINI_WORKER_MODEL");
+            if (worker != null && !worker.isBlank()) {
+                return worker.trim();
+            }
+        }
+        return model;
+    }
+
     private static String readRequiredEnv(String name) {
         String val = System.getenv(name);
         if (val == null || val.isBlank()) {
@@ -117,7 +138,8 @@ public final class GeminiClient implements LlmClient {
 
     @Override
     public String generate(String role, String systemPrompt, String userPrompt, boolean jsonMode) {
-        String cacheKey = buildCacheKey(model, jsonMode, role, systemPrompt, userPrompt);
+        String roleModel = resolveModelForRole(role);
+        String cacheKey = buildCacheKey(roleModel, jsonMode, role, systemPrompt, userPrompt);
         CacheEntry cached = state.getCachedResponse(cacheKey);
         if (cached != null) {
             if (logger != null) {
@@ -127,7 +149,7 @@ public final class GeminiClient implements LlmClient {
         }
 
         String requestBody = buildRequestBody(systemPrompt, userPrompt, jsonMode);
-        URI endpoint = URI.create(baseUrl + "/v1beta/models/" + model + ":generateContent");
+        URI endpoint = URI.create(baseUrl + "/v1beta/models/" + roleModel + ":generateContent");
 
         LlmException lastError = null;
         for (int attempt = 0; attempt <= maxRetries; attempt++) {
@@ -143,7 +165,7 @@ public final class GeminiClient implements LlmClient {
                 int status = response.statusCode();
                 if (status >= 200 && status < 300) {
                     String text = extractText(response.body());
-                    state.putCachedResponse(cacheKey, new CacheEntry(model, role, text, Instant.now().toString()));
+                    state.putCachedResponse(cacheKey, new CacheEntry(roleModel, role, text, Instant.now().toString()));
                     persistState();
                     return text;
                 }
