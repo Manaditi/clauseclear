@@ -1,21 +1,190 @@
 # ClauseClear — Student Document Checker
 
-Students sign internship offer letters, hostel agreements, and college forms without understanding risky clauses. ClauseClear explains such documents in simple words and flags what to question before signing.
+Students sign internship offer letters, hostel agreements, and college forms without understanding risky clauses. ClauseClear turns dense legal text into a **Safe / Check / Risky** traffic-light report, plain-English explanations, and polite questions to ask before signing — powered by a **pure-Java multi-agent swarm** with persistent, resumable shared state.
 
-## The problem
-First-year students often accept one-sided terms — exit penalties larger than the stipend, bans on joining other companies, unpaid termination, and clauses claiming ownership of personal projects — because legal language is hard to understand.
+Built for the **IRYS Prove & Build competition (Hack2skill), Challenge 02 — Build & Contribute** (submission deadline: **1 January 2027**).
 
-## The solution
-Paste or upload a document and get:
-- A Safe / Check / Risky traffic-light summary
-- Each clause explained in simple words
-- Questions to ask before signing
+---
 
-## How Irys is used
-ClauseClear uses the Irys legal-AI workspace for deep document analysis: clause-by-clause risk detection, India-specific legal context with cited sources, and suggested negotiation questions. In testing, Irys flagged all six risky clauses in a sample internship offer letter, including a Rs 50,000 exit penalty and a two-year non-compete.
+## The Problem
 
-## Status
-Built for the IRYS Prove & Build competition (Hack2skill), Challenge 02 — Build & Contribute. Work in progress.
+First-year students often accept one-sided terms — exit penalties larger than the stipend, two-year non-competes, unpaid unilateral termination, and broad clauses claiming ownership of personal or hackathon projects — because legal language is intimidating.
+
+Single-shot AI summaries also fall short:
+1. **No self-check:** A single pass can miss a buried trap or invent legal citations.
+2. **Fragile runs:** Rate limits (`429`) or network drops lose progress mid-document.
+3. **Hidden uncertainty:** Educational guidance gets mixed with claims that need real statutory/case verification.
+
+---
+
+## Architecture
+
+Zero external dependencies — pure JDK (`java.net.http.HttpClient`, `com.sun.net.httpserver.HttpServer`, and a strict RFC 8259 JSON parser/serializer in `src/state/Json.java`).
+
+```text
+          Student Offer / Hostel Agreement (.txt / .md / pasted)
+                                  |
+                                  v
+                       +---------------------+
+                       |    Orchestrator     |
+                       | splits 1-8 clauses  |
+                       | with exact excerpts |
+                       +----------+----------+
+                                  |
+                 +----------------v----------------+
+                 |   Review Loop (max 3 rounds)    |
+                 |                                 |
+                 |   +------------------------+    |
+                 |   |        Analyst         |    |
+                 |   | SAFE / CHECK / RISKY   |    |
+                 |   | plain English + Qs     |    |
+                 |   +-----------+------------+    |
+                 |               |                 |
+                 |               v                 |
+                 |   +------------------------+    |
+                 |   |         Critic         |    |
+                 |   | catches missed traps,  |    |
+                 |   | PASS / NEEDS_REVISION  |    |
+                 |   +-----------+------------+    |
+                 |               |                 |
+                 |   all APPROVED or round == 3    |
+                 +---------------+-----------------+
+                                 |
+                                 v
+                       +---------------------+
+                       |     Synthesizer     |
+                       | Traffic-light report|
+                       +----------+----------+
+                                  |
+                                  v
+                 report.md + Audit Ledger + Irys Checklist
+
+         ==================================================
+         Shared Persistence (saved atomically after step):
+           state.json  <-->  clauses, analyses, criticNotes,
+                             logs, Gemini SHA-256 cache
+         ==================================================
+                                  |
+           +----------------------+----------------------+
+           |                                             |
+           v                                             v
+   Google Gemini REST API                      Embedded Web UI
+   (GEMINI_API_KEY, free tier,                 (127.0.0.1:8080:
+    Retry-After + backoff)                      paste/upload + live logs)
+```
+
+### Package Structure
+
+```text
+src/
+├── Main.java                       CLI entry point, resume prompt, --web flag
+├── state/
+│   ├── Json.java                   Zero-dependency RFC 8259 JSON codec
+│   ├── ClauseState.java            Shared model (clauses, ratings, cache, logs)
+│   └── StateStore.java             Atomic save/load (.tmp + move)
+├── llm/
+│   ├── LlmClient.java              Model abstraction
+│   ├── LlmException.java           HTTP status & retryability metadata
+│   └── GeminiClient.java           JDK HttpClient + backoff + state.json cache
+├── agents/
+│   ├── AgentLogger.java            Visible [Agent] console & UI log feed
+│   ├── JsonOutput.java             Defensive JSON extraction (strips fences)
+│   ├── OrchestratorAgent.java      Segments document into 1-8 clauses
+│   ├── AnalystAgent.java           Plain-English Safe/Check/Risky reviewer
+│   ├── CriticAgent.java            Audits ratings for missed traps / caveats
+│   ├── SynthesizerAgent.java       Generates report.md + Audit Ledger
+│   └── SwarmRunner.java            Exact resume state machine (max 3 rounds)
+└── web/
+    └── ClauseClearWebServer.java   Live UI with paste, upload, & sample button
+samples/
+└── sample-internship-offer.txt     Demo offer letter with 4 classic traps
+test/
+└── ClauseClearTest.java            End-to-end automated test suite
+```
+
+---
+
+## How Persistent State Works
+
+- **Saved after every agent step:** `state.json` is written atomically via `state.json.tmp` and moved into place so crashes or `Ctrl+C` never corrupt saved progress.
+- **Exact resume:** On startup, if `state.json` holds an unfinished run, ClauseClear displays your progress (`Safe / Check / Risky` counts, round, cache size) and asks `Resume this review? [Y/n]`. Already-extracted clauses, `APPROVED` clauses, and already-completed `(clauseId, round)` items are skipped.
+- **Response caching:** `GeminiClient` hashes `(model, jsonMode, role, systemPrompt, userPrompt)` with SHA-256 and saves responses inside `state.json` so resumed runs spend zero duplicate API quota.
+- **Hard 3-round cap:** Even if the Critic keeps flagging caveats, review stops after round 3 and discloses unresolved flags transparently in `report.md`.
+
+---
+
+## How Irys Is Used
+
+ClauseClear pairs its local multi-agent Java swarm with **Irys** (deep research + citation checking):
+
+1. **Before final decisions (Deep Research):** Irys provides clause-by-clause legal research with India-specific legal context and cited primary sources. In testing, Irys flagged all six risky clauses in a sample internship offer letter, including a Rs 50,000 exit penalty and a two-year non-compete.
+2. **Closing the free-tier verification gap (Citation Checking):** Gemini's free tier does not include live web grounding, so ClauseClear's Analyst and Critic explicitly avoid fabricating case numbers or URLs and emit a **Citation Verification Checklist (for Irys)** at the bottom of `report.md`. Irys checks **existence**, **format accuracy**, and **substantive/holding alignment** against real legal authorities.
+
+> **Disclaimer:** ClauseClear provides educational explanations only and is **not legal advice**. Always verify legal rights and exact citations in Irys or with a qualified lawyer before signing.
+
+---
+
+## How to Run
+
+### Prerequisites
+- **JDK 21+** (built and tested with **JDK 26.0.2**).
+- A free **Google Gemini API key** from Google AI Studio set in `GEMINI_API_KEY` (never hardcoded). Optional: `GEMINI_MODEL` (defaults to `gemini-3.8-flash`).
+
+### 1. Compile
+
+**Windows PowerShell:**
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+javac -encoding UTF-8 -d out src\state\*.java src\llm\*.java src\agents\*.java src\web\*.java src\Main.java
+```
+
+**macOS / Linux:**
+```bash
+mkdir -p out
+javac -encoding UTF-8 -d out src/state/*.java src/llm/*.java src/agents/*.java src/web/*.java src/Main.java
+```
+
+### 2. Set your Gemini API key
+
+**Windows PowerShell:**
+```powershell
+$env:GEMINI_API_KEY = "your-key-from-google-ai-studio"
+```
+
+**macOS / Linux:**
+```bash
+export GEMINI_API_KEY="your-key-from-google-ai-studio"
+```
+
+### 3. Run on the sample internship offer (CLI)
+
+```bash
+java -cp out Main --file samples/sample-internship-offer.txt --title "Sample Internship Offer"
+```
+
+This prints live `[Orchestrator]`, `[Analyst]`, `[Critic]`, and `[Synthesizer]` logs and writes `report.md` + `state.json`.
+
+Flags: `--file <path>`, `--text <text>`, `--title <text>`, `--resume`, `--new`, `--status`, `--state <path>`, `--report <path>`, `--web`, `--port <number>`.
+
+### 4. Launch the Web UI
+
+```bash
+java -cp out Main --web --port 8080
+```
+
+Open `http://127.0.0.1:8080`, click **Load Sample Internship Offer** (or paste/upload any `.txt`/`.md` agreement), and watch the **Safe / Check / Risky** cards, live agent logs, and final `report.md` update in real time.
+
+### 5. Run Automated Tests (No API Key Needed)
+
+**Windows PowerShell:**
+```powershell
+New-Item -ItemType Directory -Force test-out | Out-Null
+javac -encoding UTF-8 -cp out -d test-out test\ClauseClearTest.java
+java -cp "out;test-out" ClauseClearTest
+```
+
+---
 
 ## Author
+
 Manav Rana — first-year B.Tech CSE (AI & ML), Parul University.

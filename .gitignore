@@ -155,3 +155,10 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+# ClauseClear Java runtime & generated artifacts
+test-out/
+state.json
+state.json.tmp
+report.md
+report.md.tmp

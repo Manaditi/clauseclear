@@ -1,0 +1,19 @@
+INTERNSHIP OFFER LETTER (SAMPLE FOR DEMO TESTING)
+
+1. Stipend and Duration:
+The Intern will work for 12 weeks starting 1 June 2027 with a monthly stipend of Rs 15,000 paid by the 5th of the following month by bank transfer.
+
+2. Mentorship and Certificate:
+The Intern will be paired with a senior mentor, receive a weekly learning check-in, and earn a completion certificate upon finishing the 12-week internship.
+
+3. Exit Penalty / Training Bond:
+If the Intern leaves for any reason before completing 12 weeks, including college exams or health issues, the Intern must immediately pay Rs 50,000 as liquidated damages and training compensation.
+
+4. Post-Internship Non-Compete:
+For two (2) years after leaving the Company, the Intern shall not join, intern with, or freelance for any software, SaaS, or AI company anywhere in India.
+
+5. Ownership of Personal Projects:
+All code, designs, hackathon submissions, and college projects created by the Intern during the internship period — even on personal laptops, weekends, or outside working hours — belong exclusively to the Company.
+
+6. Unilateral Termination Without Pay:
+The Company may terminate this internship at any time without notice, without giving any reason, and may withhold any unpaid stipend for days already worked.

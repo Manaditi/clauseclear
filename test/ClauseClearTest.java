@@ -1,0 +1,303 @@
+import agents.AgentLogger;
+import agents.AnalystAgent;
+import agents.CriticAgent;
+import agents.OrchestratorAgent;
+import agents.SwarmRunner;
+import agents.SynthesizerAgent;
+import com.sun.net.httpserver.HttpServer;
+import llm.GeminiClient;
+import llm.LlmClient;
+import llm.LlmException;
+import state.ClauseState;
+import state.ClauseState.Rating;
+import state.ClauseState.Status;
+import state.Json;
+import state.StateStore;
+import web.ClauseClearWebServer;
+
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+public final class ClauseClearTest {
+
+    public static void main(String[] args) throws Exception {
+        testStatePersistence();
+        testGeminiClientRetryAndCache();
+        testSwarmLoopResumeAndReport();
+        testWebServerFlow();
+        System.out.println("PASS: All ClauseClear end-to-end tests passed.");
+    }
+
+    private static void testStatePersistence() throws Exception {
+        Path tmp = Files.createTempDirectory("cc-state-");
+        StateStore store = new StateStore(tmp.resolve("state.json"));
+        try {
+            ClauseState state = ClauseState.createNew("Sample Offer", "1. Stipend Rs 15,000. \"Quoted\" \\ slash.");
+            state.setStatus(Status.ANALYZING);
+            store.save(state);
+            ClauseState loaded = store.load().orElseThrow();
+            assertEq(true, loaded.isUnfinished(), "unfinished detected");
+            assertEq("Sample Offer", loaded.getDocumentTitle(), "title preserved");
+            assertEq("1. Stipend Rs 15,000. \"Quoted\" \\ slash.", loaded.getDocumentText(), "doc text escaped cleanly");
+            loaded.setStatus(Status.COMPLETED);
+            store.save(loaded);
+            assertEq(false, store.load().orElseThrow().isUnfinished(), "completed not unfinished");
+        } finally {
+            store.deleteIfExists();
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void testGeminiClientRetryAndCache() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        List<Long> sleeps = new ArrayList<>();
+        HttpServer mock = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mock.createContext("/", ex -> {
+            int n = calls.incrementAndGet();
+            int code;
+            String body;
+            if (n == 1) {
+                code = 429;
+                ex.getResponseHeaders().add("Retry-After", "1");
+                body = "{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"message\":\"limit\"}}";
+            } else if (n == 2) {
+                code = 200;
+                body = "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"hmm\"},{\"text\":\"{\\\"ok\\\":true}\"}]}}]}";
+            } else {
+                code = 400;
+                body = "{\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"bad\"}}";
+            }
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "application/json");
+            ex.sendResponseHeaders(code, bytes.length);
+            try (OutputStream os = ex.getResponseBody()) { os.write(bytes); }
+        });
+        mock.start();
+
+        Path tmp = Files.createTempDirectory("cc-gemini-");
+        StateStore store = new StateStore(tmp.resolve("state.json"));
+        try {
+            ClauseState state = ClauseState.createNew("Doc", "Clause text");
+            String url = "http://127.0.0.1:" + mock.getAddress().getPort();
+            GeminiClient client = new GeminiClient("dummy-key", "gemini-3.8-flash", url, state, store, new AgentLogger(state), 3, 5L, sleeps::add);
+
+            String out = client.generateJson("Analyst", "Sys", "User");
+            assertEq("{\"ok\":true}", out, "thought stripped");
+            assertEq(2, calls.get(), "429 retried once");
+            assertEq(1000L, sleeps.get(0), "Retry-After honored");
+
+            // Reload from disk -> cache hit avoids network
+            ClauseState reloaded = store.load().orElseThrow();
+            GeminiClient client2 = new GeminiClient("dummy-key", "gemini-3.8-flash", url, reloaded, store, new AgentLogger(reloaded), 2, 5L, sleeps::add);
+            assertEq("{\"ok\":true}", client2.generateJson("Analyst", "Sys", "User"), "cache hit after reload");
+            assertEq(2, calls.get(), "cache avoided HTTP call");
+
+            boolean threw = false;
+            try {
+                client2.generateText("Analyst", "Sys", "Trigger 400");
+            } catch (LlmException e) {
+                threw = true;
+                assertEq(400, e.getStatusCode(), "400 status");
+            }
+            assertEq(true, threw, "400 fails fast");
+            assertEq(3, calls.get(), "400 did not retry");
+        } finally {
+            mock.stop(0);
+            store.deleteIfExists();
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void testSwarmLoopResumeAndReport() throws Exception {
+        AtomicInteger analystCalls = new AtomicInteger();
+        AtomicInteger criticCalls = new AtomicInteger();
+        AtomicBoolean stopFlag = new AtomicBoolean(false);
+
+        LlmClient stub = new LlmClient() {
+            @Override
+            public String modelName() { return "stub-model"; }
+
+            @Override
+            public String generate(String role, String systemPrompt, String userPrompt, boolean jsonMode) {
+                if ("Orchestrator".equals(role)) {
+                    return """
+                        {
+                          "clauses": [
+                            {"heading": "Stipend", "excerpt": "Rs 15,000 monthly stipend."},
+                            {"heading": "Non-Compete", "excerpt": "Two-year ban across India."},
+                            {"heading": "Exit Penalty", "excerpt": "Pay Rs 50,000 if leaving early."}
+                          ]
+                        }
+                        """;
+                }
+                if ("Analyst".equals(role)) {
+                    int n = analystCalls.incrementAndGet();
+                    if (n == 1) {
+                        stopFlag.set(true);
+                    }
+                    if (userPrompt.contains("Clause 1:")) {
+                        return """
+                            {"rating":"SAFE","plainExplanation":"You get Rs 15,000 per month.","whyItMatters":"Clear payment terms.","indiaContext":"Verify payment date.","questionsToAsk":[],"verifyWithIrys":[],"confidence":"high"}
+                            """;
+                    }
+                    if (userPrompt.contains("Clause 2:")) {
+                        return """
+                            {"rating":"CHECK","plainExplanation":"Restricts joining competitors for two years.","whyItMatters":"Limits job options after internship.","indiaContext":"Check Indian restraint-of-trade rules.","questionsToAsk":["Can you remove the post-internship non-compete?"],"verifyWithIrys":["Enforceability of post-employment non-compete under Indian Contract Act"],"confidence":"medium"}
+                            """;
+                    }
+                    return """
+                        {"rating":"RISKY","plainExplanation":"Exit fee of Rs 50,000 is bigger than 3 months stipend.","whyItMatters":"Traps you even during exams or illness.","indiaContext":"Verify liquidated-damages rules.","questionsToAsk":["Will you waive the exit bond for exams or medical issues?"],"verifyWithIrys":["Enforceability of internship training bonds in India"],"confidence":"medium"}
+                        """;
+                }
+                if ("Critic".equals(role)) {
+                    criticCalls.incrementAndGet();
+                    // Clause 1 passes R1; Clause 2 keeps needing revision (tests 3-round hard cap); Clause 3 passes R2
+                    if (userPrompt.contains("Clause 1:")) {
+                        return "{\"verdict\":\"PASS\",\"flaggedIssues\":[],\"followUpQuestions\":[],\"rationale\":\"Fair and clear.\"}";
+                    }
+                    if (userPrompt.contains("Clause 2:")) {
+                        return "{\"verdict\":\"NEEDS_REVISION\",\"flaggedIssues\":[\"Rating may be too soft for a 2-year India-wide ban\"],\"followUpQuestions\":[\"Should this be RISKY?\"],\"rationale\":\"Too lenient.\"}";
+                    }
+                    if (userPrompt.contains("Round: 1 of 3")) {
+                        return "{\"verdict\":\"NEEDS_REVISION\",\"flaggedIssues\":[\"Mention notice period alternative\"],\"followUpQuestions\":[\"Ask for 1-week notice instead\"],\"rationale\":\"Add practical alternative.\"}";
+                    }
+                    return "{\"verdict\":\"PASS\",\"flaggedIssues\":[],\"followUpQuestions\":[],\"rationale\":\"Good caveat.\"}";
+                }
+                return "# ClauseClear Report: Sample Offer\n\n## Traffic-Light Summary\nSafe=1, Check=1, Risky=1.\n";
+            }
+        };
+
+        Path tmp = Files.createTempDirectory("cc-loop-");
+        Path statePath = tmp.resolve("state.json");
+        Path reportPath = tmp.resolve("report.md");
+        StateStore store = new StateStore(statePath);
+        try {
+            ClauseState s1 = ClauseState.createNew("Sample Offer", "Full doc text");
+            AgentLogger l1 = new AgentLogger(s1);
+            boolean done1 = new SwarmRunner(new OrchestratorAgent(stub, l1, store), new AnalystAgent(stub, l1), new CriticAgent(stub, l1), new SynthesizerAgent(stub, l1, store), store, l1, stopFlag::get)
+                .runAll(s1, reportPath);
+            assertEq(false, done1, "paused after clause 1");
+            assertEq(1, analystCalls.get(), "1 analyst call before pause");
+
+            stopFlag.set(false);
+            ClauseState s2 = store.load().orElseThrow();
+            AgentLogger l2 = new AgentLogger(s2);
+            boolean done2 = new SwarmRunner(new OrchestratorAgent(stub, l2, store), new AnalystAgent(stub, l2), new CriticAgent(stub, l2), new SynthesizerAgent(stub, l2, store), store, l2, stopFlag::get)
+                .runAll(s2, reportPath);
+            assertEq(true, done2, "resumed run completed");
+            assertEq(6, analystCalls.get(), "R1:3 + R2:2 + R3:1 = 6");
+            assertEq(6, criticCalls.get(), "6 critic calls");
+
+            Map<Rating, Integer> counts = s2.countRatings();
+            assertEq(1, counts.get(Rating.SAFE), "1 SAFE");
+            assertEq(1, counts.get(Rating.CHECK), "1 CHECK");
+            assertEq(1, counts.get(Rating.RISKY), "1 RISKY");
+
+            String report = Files.readString(reportPath);
+            assertTrue(report.contains("## ClauseClear Audit Ledger"), "audit ledger present");
+            assertTrue(report.contains("not legal advice"), "disclaimer present");
+            assertTrue(report.contains("Citation Verification Checklist (for Irys)"), "Irys checklist present");
+        } finally {
+            Files.deleteIfExists(reportPath);
+            store.deleteIfExists();
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void testWebServerFlow() throws Exception {
+        LlmClient stub = new LlmClient() {
+            @Override
+            public String modelName() { return "stub-web"; }
+
+            @Override
+            public String generate(String role, String systemPrompt, String userPrompt, boolean jsonMode) {
+                return switch (role) {
+                    case "Orchestrator" -> "{\"clauses\":[{\"heading\":\"Exit Fee\",\"excerpt\":\"Pay Rs 50,000.\"}]}";
+                    case "Analyst" -> "{\"rating\":\"RISKY\",\"plainExplanation\":\"Large penalty for leaving.\",\"whyItMatters\":\"Hurts students.\",\"indiaContext\":\"Verify locally.\",\"questionsToAsk\":[\"Remove fee?\"],\"verifyWithIrys\":[\"Bond enforceability\"],\"confidence\":\"medium\"}";
+                    case "Critic" -> "{\"verdict\":\"PASS\",\"flaggedIssues\":[],\"followUpQuestions\":[],\"rationale\":\"Accurate.\"}";
+                    default -> "# ClauseClear Report: Demo\n\nRisky clause flagged.";
+                };
+            }
+        };
+
+        Path tmp = Files.createTempDirectory("cc-web-");
+        Path statePath = tmp.resolve("state.json");
+        Path reportPath = tmp.resolve("report.md");
+        StateStore store = new StateStore(statePath);
+        ClauseClearWebServer server = new ClauseClearWebServer(0, store, reportPath, (s, st, l) -> stub);
+        server.start();
+        String base = "http://127.0.0.1:" + server.getPort();
+        HttpClient http = HttpClient.newHttpClient();
+        try {
+            HttpResponse<String> idx = http.send(HttpRequest.newBuilder(URI.create(base + "/")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertEq(200, idx.statusCode(), "GET / 200");
+            assertEq("nosniff", idx.headers().firstValue("X-Content-Type-Options").orElse(""), "nosniff set");
+            assertTrue(idx.body().contains("Load Sample Internship Offer"), "sample button rendered");
+
+            HttpResponse<String> bad = http.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/start"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"title\":\"Empty\",\"text\":\"  \"}", StandardCharsets.UTF_8))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertEq(400, bad.statusCode(), "empty doc returns 400");
+
+            HttpResponse<String> start = http.send(
+                HttpRequest.newBuilder(URI.create(base + "/api/start"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"title\":\"Offer\",\"text\":\"Pay Rs 50,000 if leaving early.\"}", StandardCharsets.UTF_8))
+                    .build(),
+                HttpResponse.BodyHandlers.ofString()
+            );
+            assertEq(202, start.statusCode(), "start accepted");
+
+            boolean done = false;
+            for (int i = 0; i < 60; i++) {
+                HttpResponse<String> st = http.send(HttpRequest.newBuilder(URI.create(base + "/api/state")).GET().build(), HttpResponse.BodyHandlers.ofString());
+                Map<String, Object> root = Json.parseObject(st.body());
+                Map<String, Object> stateObj = Json.asObject(root, "state");
+                if (stateObj != null && "COMPLETED".equals(Json.asString(stateObj, "status", ""))) {
+                    Map<String, Object> rc = Json.asObject(stateObj, "ratingCounts");
+                    assertEq(1, Json.asInt(rc, "RISKY", 0), "ratingCounts.RISKY=1");
+                    done = true;
+                    break;
+                }
+                Thread.sleep(50);
+            }
+            assertTrue(done, "web run completed");
+
+            HttpResponse<String> rep = http.send(HttpRequest.newBuilder(URI.create(base + "/api/report")).GET().build(), HttpResponse.BodyHandlers.ofString());
+            assertTrue(Json.asString(Json.parseObject(rep.body()), "markdown", "").contains("Risky clause flagged."), "report served");
+        } finally {
+            server.stop();
+            Files.deleteIfExists(reportPath);
+            store.deleteIfExists();
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void assertEq(Object expected, Object actual, String label) {
+        if (expected == null ? actual != null : !expected.equals(actual)) {
+            throw new AssertionError(label + " | expected=" + expected + " actual=" + actual);
+        }
+    }
+
+    private static void assertTrue(boolean cond, String label) {
+        if (!cond) {
+            throw new AssertionError("Expected true: " + label);
+        }
+    }
+}
