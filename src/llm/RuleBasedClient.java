@@ -3,6 +3,7 @@ package llm;
 import state.Json;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -15,37 +16,149 @@ import java.util.regex.Pattern;
 /**
  * Deterministic, zero-network rule-based fallback implementing LlmClient so ClauseClear
  * stays fully usable as an "Offline rule-based mode" when GEMINI_API_KEY is missing or Gemini fails.
+ * Every risk explanation, impact note, India context, and question list is keyed directly to its RuleId.
  */
 public final class RuleBasedClient implements LlmClient {
 
     public static final String MODEL_NAME = "offline-rule-based";
+
+    public enum RuleId {
+        EXIT_PENALTY,
+        NON_COMPETE,
+        IP_OWNERSHIP,
+        TERMINATION_WITHOUT_PAY,
+        DELAYED_STIPEND,
+        LONG_HOURS
+    }
+
+    private record Rule(
+        RuleId id,
+        String label,
+        String defaultHeading,
+        Pattern pattern,
+        boolean alwaysRisky,
+        String plainExplanation,
+        String whyItMatters,
+        String indiaContext,
+        List<String> questionsToAsk,
+        List<String> verifyWithIrys
+    ) {}
 
     private static final Pattern NUMBERED_HEADING = Pattern.compile("(?m)^\\s*\\d+[.)]\\s+(.+)$");
     private static final Pattern EXCERPT_LINE = Pattern.compile("(?s)Verbatim excerpt:\\s*\"(.*)\"\\s*\\nRound:");
     private static final Pattern CLAUSE_HEADING_LINE = Pattern.compile("(?m)^Clause\\s+\\d+:\\s+(.+)$");
     private static final Pattern ANALYST_RATING_LINE = Pattern.compile("(?m)^Analyst rating:\\s+(SAFE|CHECK|RISKY)");
 
-    private static final Pattern EXIT_PENALTY = Pattern.compile(
-        "exit penalty|training bond|liquidated damages|training compensation|pay\\s+(?:rs\\.?|inr|\\u20b9)?\\s*[\\d,]+|penalty.*leav|bond\\b|leaves?\\s+(?:early|for any reason|before completing)"
+    private static final Pattern POSITIVE_STIPEND = Pattern.compile(
+        "monthly stipend|bank transfer|by the \\d+(?:st|nd|rd|th)"
     );
-    private static final Pattern NON_COMPETE = Pattern.compile(
-        "non-?compete|shall not join|cannot join|not work for|freelance for|competitor|restraint of trade|exclusiv(?:e|ity)|any .* company"
+    private static final Pattern POSITIVE_MENTORSHIP = Pattern.compile(
+        "mentor(?:ship)?|completion certificate|weekly[ -]+(?:learning[ -]+)?check-?in"
     );
-    private static final Pattern IP_GRAB = Pattern.compile(
-        "personal project|personal laptop|hackathon|college project|outside working hours|weekends?.*belong|belong exclusively|intellectual property|all code|all rights.*assign|own(?:s|ership).*project"
-    );
-    private static final Pattern UNPAID_TERMINATION = Pattern.compile(
-        "terminate.*without notice|without giving any reason|withhold.*stipend|unpaid stipend|without pay|forfeit.*stipend|termination without|no notice period"
-    );
-    private static final Pattern DELAYED_STIPEND = Pattern.compile(
-        "delay(?:ed)?\\s*(?:stipend|payment)|within\\s+(?:45|60|90)\\s+days|after\\s+(?:45|60|90)\\s+days|upon completion.*paid|discretion.*stipend|subject to approval.*payment|unpaid\\s+internship|no stipend|without stipend|deferred payment"
-    );
-    private static final Pattern LONG_HOURS = Pattern.compile(
-        "overtime|beyond\\s+\\d+\\s+hours|(?:10|11|12|14)\\s+hours|six\\s+days|6\\s+days|7\\s+days|seven\\s+days|sundays?|late[- ]night|on-?call|no extra pay|unpaid overtime|mandatory\\s+weekend|extended hours"
-    );
-    private static final Pattern POSITIVE_FAIR = Pattern.compile(
-        "mentor(?:ship)?|completion certificate|weekly.*check-?in|learning|monthly stipend|bank transfer|by the \\d+(?:st|nd|rd|th)"
-    );
+
+    private static final Map<RuleId, Rule> RULES = buildRules();
+
+    private static Map<RuleId, Rule> buildRules() {
+        Map<RuleId, Rule> map = new EnumMap<>(RuleId.class);
+
+        map.put(RuleId.EXIT_PENALTY, new Rule(
+            RuleId.EXIT_PENALTY,
+            "exit penalty",
+            "Exit Penalty / Bond",
+            Pattern.compile(
+                "exit penalty|training bond|liquidated damages|training compensation|penalty[^.\\n]{0,30}leav|\\bbond\\b|leaves?[ \\t]+(?:early|for any reason|before completing)|pay[ \\t]+(?:rs\\.?|inr|\\u20b9)[ \\t]*[\\d,]+"
+            ),
+            true,
+            "This clause asks you to pay an exit penalty or training bond if you leave early, even for exams or health reasons.",
+            "An exit fee can lock you into an unhealthy internship or cost more than the stipend you earn.",
+            "In India, blanket penalties and training bonds are often scrutinized for proportionality and actual loss incurred - verify exact rules before agreeing.",
+            List.of(
+                "Can you remove the exit penalty or add exceptions for college exams and medical emergencies?",
+                "What exact training cost justifies this amount, and can a 1-2 week notice period replace it?"
+            ),
+            List.of("Enforceability of internship exit penalties and liquidated damages under Indian contract law")
+        ));
+
+        map.put(RuleId.NON_COMPETE, new Rule(
+            RuleId.NON_COMPETE,
+            "non-compete",
+            "Non-Compete Restriction",
+            Pattern.compile(
+                "non-?compete|shall not join|cannot join|not work for|freelance for|competitor|restraint of trade|exclusivity clause|work exclusively for"
+            ),
+            true,
+            "This non-compete clause tries to block you from joining, interning with, or freelancing for other companies after leaving.",
+            "A broad post-internship non-compete ban can hurt placements, future internships, and campus hiring opportunities.",
+            "Post-employment non-compete restrictions face strict scrutiny under Indian restraint-of-trade principles (commonly discussed under Section 27 concepts).",
+            List.of("Will you remove the post-internship non-compete entirely and rely on a narrower confidentiality clause instead?"),
+            List.of("Validity of post-internship non-compete clauses under Section 27 of the Indian Contract Act")
+        ));
+
+        map.put(RuleId.IP_OWNERSHIP, new Rule(
+            RuleId.IP_OWNERSHIP,
+            "IP ownership",
+            "IP & Personal Projects",
+            Pattern.compile(
+                "personal projects?|personal laptops?|hackathons?|college projects?|outside working hours|intellectual property|\\bip ownership\\b|all code|all rights[^.\\n]{0,30}assign|weekends?[^.\\n]{0,40}belong|belong exclusively|ownership of personal"
+            ),
+            true,
+            "This clause claims company IP ownership over work you build outside internship hours, including personal projects, college coursework, or hackathon submissions.",
+            "You could lose rights to your own portfolio, final-year college project, open-source repos, or hackathon work.",
+            "Clarify written boundaries between work created for the company and independent student projects created on personal laptops.",
+            List.of(
+                "Can you limit IP ownership strictly to work created for the company during internship hours using company resources?",
+                "Will you add an explicit carve-out protecting my personal projects, college coursework, and hackathon submissions?"
+            ),
+            List.of("Default IP ownership rules for interns vs employees under Indian copyright law")
+        ));
+
+        map.put(RuleId.TERMINATION_WITHOUT_PAY, new Rule(
+            RuleId.TERMINATION_WITHOUT_PAY,
+            "termination without pay",
+            "Termination & Pay",
+            Pattern.compile(
+                "terminate[^.\\n]{0,60}without notice|unilateral termination|without giving any reason|withhold[^.\\n]{0,40}(?:unpaid[ \\t]+)?stipend|unpaid stipend|without pay|forfeit[^.\\n]{0,30}stipend|termination without|no notice period"
+            ),
+            true,
+            "This clause lets the company end the internship (termination) immediately without notice and withhold pay or stipend for work you already finished.",
+            "You carry all the financial risk with zero guarantee of receiving earned pay for completed days.",
+            "Withholding earned pay for completed work raises fairness and wage-protection concerns in India - confirm written payment obligations for days worked.",
+            List.of("Can you add a mutual notice period and guarantee pro-rata pay for every day worked prior to termination?"),
+            List.of("Student intern protections against withholding earned stipend upon termination in India")
+        ));
+
+        map.put(RuleId.DELAYED_STIPEND, new Rule(
+            RuleId.DELAYED_STIPEND,
+            "delayed stipend",
+            "Stipend Payment Terms",
+            Pattern.compile(
+                "delay(?:ed)?[ \\t]*(?:stipend|payment)|within[ \\t]+(?:45|60|90)[ \\t]+days|after[ \\t]+(?:45|60|90)[ \\t]+days|upon completion[^.\\n]{0,25}paid|discretion[^.\\n]{0,25}stipend|subject to approval[^.\\n]{0,25}payment|unpaid[ \\t]+internship|no stipend|without stipend|deferred payment"
+            ),
+            false,
+            "This clause contains delayed stipend or payment timing that looks conditional, vague, or unpaid.",
+            "Late or discretionary payouts make budgeting difficult and weaken accountability if payment stalls.",
+            "In India, ask for a clear fixed monthly payout date (for example, by the 5th-7th of the following month) and written bank-transfer details.",
+            List.of("What is the exact calendar date each month when the stipend will be transferred, and is it unconditional?"),
+            List.of("Standard stipend payout timelines and enforceability of internship offer letters in India")
+        ));
+
+        map.put(RuleId.LONG_HOURS, new Rule(
+            RuleId.LONG_HOURS,
+            "long hours",
+            "Working Hours & Overtime",
+            Pattern.compile(
+                "overtime|beyond[ \\t]+\\d+[ \\t]+hours|(?:10|11|12|14)[ \\t]+hours|six[ \\t]+days|6[ \\t]+days|7[ \\t]+days|seven[ \\t]+days|sundays?|late[- ]night|on-?call|no extra pay|unpaid overtime|mandatory[ \\t]+weekend|extended hours"
+            ),
+            false,
+            "This clause signals long working hours, weekend or on-call shifts, or unpaid overtime expectations.",
+            "Unbounded hours can clash directly with classes, labs, and semester exams.",
+            "Ask for clear daily and weekly hour caps and written exam-leave flexibility under your internship terms in India.",
+            List.of("What are the standard daily and weekly hours, and are overtime or weekend shifts optional or compensated?"),
+            List.of("Working-hour expectations and overtime protections applicable to interns in India")
+        ));
+
+        return map;
+    }
 
     @Override
     public String modelName() {
@@ -76,24 +189,17 @@ public final class RuleBasedClient implements LlmClient {
             if (block.isEmpty()) {
                 continue;
             }
-            // Skip lone title header lines such as "INTERNSHIP OFFER LETTER (SAMPLE ...)"
             if (block.equals(block.toUpperCase(Locale.ROOT)) && block.length() < 90 && !block.contains(".")) {
                 continue;
             }
             if (clauses.size() >= 8) {
                 break;
             }
-
-            String heading = deriveHeading(block, clauses.size() + 1);
-            String excerpt = block;
-            if (clauses.size() == 0 && rawBlocks.length == 1 && block.length() > 300) {
-                // Single dense paragraph without blank lines: split on numbered markers
+            if (clauses.isEmpty() && rawBlocks.length == 1 && block.length() > 300) {
                 List<String> split = splitInlineNumbered(block);
                 if (split.size() > 1) {
                     for (String piece : split) {
-                        if (clauses.size() >= 8) {
-                            break;
-                        }
+                        if (clauses.size() >= 8) break;
                         String trimmed = piece.trim();
                         if (!trimmed.isEmpty()) {
                             Map<String, Object> c = Json.object();
@@ -105,10 +211,9 @@ public final class RuleBasedClient implements LlmClient {
                     break;
                 }
             }
-
             Map<String, Object> c = Json.object();
-            c.put("heading", heading);
-            c.put("excerpt", excerpt);
+            c.put("heading", deriveHeading(block, clauses.size() + 1));
+            c.put("excerpt", block);
             clauses.add(c);
         }
 
@@ -148,12 +253,11 @@ public final class RuleBasedClient implements LlmClient {
             return clampWords(block.substring(0, colon).trim(), 6);
         }
         String lower = block.toLowerCase(Locale.ROOT);
-        if (EXIT_PENALTY.matcher(lower).find()) return "Exit Penalty / Bond";
-        if (NON_COMPETE.matcher(lower).find()) return "Non-Compete Restriction";
-        if (IP_GRAB.matcher(lower).find()) return "IP & Personal Projects";
-        if (UNPAID_TERMINATION.matcher(lower).find()) return "Termination & Pay";
-        if (DELAYED_STIPEND.matcher(lower).find()) return "Stipend Payment Terms";
-        if (LONG_HOURS.matcher(lower).find()) return "Working Hours & Overtime";
+        for (Rule rule : RULES.values()) {
+            if (rule.pattern().matcher(lower).find()) {
+                return rule.defaultHeading();
+            }
+        }
         return "Clause " + index;
     }
 
@@ -174,109 +278,64 @@ public final class RuleBasedClient implements LlmClient {
     private static String analyzeClause(String userPrompt) {
         String excerpt = extractGroup(EXCERPT_LINE, userPrompt, userPrompt);
         String heading = extractGroup(CLAUSE_HEADING_LINE, userPrompt, "Clause");
-        String lower = (heading + "\n" + excerpt).toLowerCase(Locale.ROOT);
+        // Match strictly against the clause excerpt itself so heading/body boundaries can never cross-match.
+        String lowerExcerpt = excerpt.toLowerCase(Locale.ROOT);
 
-        List<String> matchedRisks = new ArrayList<>();
-        List<String> explanations = new ArrayList<>();
-        List<String> impacts = new ArrayList<>();
-        List<String> indiaNotes = new ArrayList<>();
-        List<String> questions = new ArrayList<>();
-        List<String> verify = new ArrayList<>();
-
-        boolean risky = false;
-        boolean check = false;
-
-        if (EXIT_PENALTY.matcher(lower).find()) {
-            risky = true;
-            matchedRisks.add("exit penalty");
-            explanations.add("This clause asks you to pay a penalty or bond if you leave early, even for exams or health reasons.");
-            impacts.add("An exit fee can lock you into an unhealthy internship or cost more than the stipend you earn.");
-            indiaNotes.add("In India, blanket penalties and training bonds are often scrutinized for proportionality and actual loss incurred — verify exact rules before agreeing.");
-            questions.add("Can you remove the exit penalty or add exceptions for college exams and medical emergencies?");
-            questions.add("What exact training cost justifies this amount, and can a 1-2 week notice period replace it?");
-            verify.add("Enforceability of internship exit penalties and liquidated damages under Indian contract law");
-        }
-        if (NON_COMPETE.matcher(lower).find()) {
-            risky = true;
-            matchedRisks.add("non-compete");
-            explanations.add("This clause tries to block you from joining, interning with, or freelancing for other companies after leaving.");
-            impacts.add("A broad post-internship ban can hurt placements, future internships, and campus hiring opportunities.");
-            indiaNotes.add("Post-employment non-compete restrictions face strict scrutiny under Indian restraint-of-trade principles (commonly discussed under Section 27 concepts).");
-            questions.add("Will you remove the post-internship non-compete entirely and rely on a narrower confidentiality clause instead?");
-            verify.add("Validity of post-internship non-compete clauses under Section 27 of the Indian Contract Act");
-        }
-        if (IP_GRAB.matcher(lower).find()) {
-            risky = true;
-            matchedRisks.add("IP ownership");
-            explanations.add("This clause claims company ownership over work you build outside internship hours, including personal, college, or hackathon projects.");
-            impacts.add("You could lose rights to your own portfolio, final-year project, open-source repos, or hackathon submissions.");
-            indiaNotes.add("Clarify written boundaries between work created for the company and independent student projects created on personal devices.");
-            questions.add("Can you limit IP ownership strictly to work created for the company during internship hours using company resources?");
-            questions.add("Will you add an explicit carve-out protecting my college coursework, personal projects, and hackathon submissions?");
-            verify.add("Default IP ownership rules for interns vs employees under Indian copyright law");
-        }
-        if (UNPAID_TERMINATION.matcher(lower).find()) {
-            risky = true;
-            matchedRisks.add("termination without pay");
-            explanations.add("This clause lets the company end the internship immediately without notice and withhold pay for work you already finished.");
-            impacts.add("You carry all the financial risk with zero guarantee of receiving earned stipend for completed days.");
-            indiaNotes.add("Withholding earned pay for completed work raises fairness and wage-protection concerns — confirm written payment obligations for days worked.");
-            questions.add("Can you add a mutual notice period and guarantee pro-rata payment for every day worked prior to termination?");
-            verify.add("Student intern protections against withholding earned stipend upon termination in India");
-        }
-        if (DELAYED_STIPEND.matcher(lower).find()) {
-            check = true;
-            matchedRisks.add("delayed stipend");
-            explanations.add("This clause contains payment timing that looks delayed, conditional, vague, or unpaid.");
-            impacts.add("Late or discretionary payouts make budgeting difficult and weaken accountability if the company stalls payment.");
-            indiaNotes.add("Request a clear fixed monthly payout date (for example, by the 5th-7th of the following month) and written payment mode.");
-            questions.add("What is the exact calendar date each month when the stipend will be transferred, and is it unconditional?");
-            verify.add("Standard stipend payout timelines and enforceability of internship offer letters in India");
-        }
-        if (LONG_HOURS.matcher(lower).find()) {
-            boolean extreme = lower.contains("no extra pay")
-                || lower.contains("unpaid overtime")
-                || lower.contains("7 days")
-                || lower.contains("seven days")
-                || lower.contains("12 hours")
-                || lower.contains("14 hours")
-                || lower.contains("mandatory weekend");
-            if (extreme) {
-                risky = true;
-            } else {
-                check = true;
-            }
-            matchedRisks.add("long hours");
-            explanations.add("This clause signals extended hours, weekend/on-call work, or unpaid overtime expectations.");
-            impacts.add("Unbounded hours can clash directly with classes, labs, and semester exams.");
-            indiaNotes.add("Ask for clear daily/weekly caps and written exam-leave flexibility.");
-            questions.add("What are the standard daily and weekly hours, and are overtime or weekend shifts optional or compensated?");
-            verify.add("Working-hour expectations and overtime protections applicable to interns in India");
-        }
+        List<Rule> matched = matchRules(lowerExcerpt);
 
         String rating;
         String plain;
         String why;
         String india;
         String confidence;
+        List<String> questions = new ArrayList<>();
+        List<String> verify = new ArrayList<>();
 
-        if (!matchedRisks.isEmpty()) {
+        if (!matched.isEmpty()) {
+            boolean risky = false;
+            List<String> plains = new ArrayList<>();
+            List<String> whys = new ArrayList<>();
+            List<String> indias = new ArrayList<>();
+            Set<String> uniqueQuestions = new LinkedHashSet<>();
+            Set<String> uniqueVerify = new LinkedHashSet<>();
+
+            for (Rule rule : matched) {
+                if (rule.alwaysRisky()) {
+                    risky = true;
+                } else if (rule.id() == RuleId.LONG_HOURS && isExtremeHours(lowerExcerpt)) {
+                    risky = true;
+                }
+                plains.add(rule.plainExplanation());
+                whys.add(rule.whyItMatters());
+                indias.add(rule.indiaContext());
+                uniqueQuestions.addAll(rule.questionsToAsk());
+                uniqueVerify.addAll(rule.verifyWithIrys());
+            }
+
             rating = risky ? "RISKY" : "CHECK";
-            plain = String.join(" ", explanations);
-            why = String.join(" ", impacts);
-            india = String.join(" ", indiaNotes);
+            plain = String.join(" ", plains);
+            why = String.join(" ", whys);
+            india = String.join(" ", indias);
+            questions.addAll(uniqueQuestions);
+            verify.addAll(uniqueVerify);
             confidence = "medium";
-        } else if (POSITIVE_FAIR.matcher(lower).find()) {
+        } else if (POSITIVE_STIPEND.matcher(lowerExcerpt).find()) {
             rating = "SAFE";
-            plain = "This clause describes clear, student-friendly terms (such as stated stipend schedule, mentorship, or a completion certificate) with no risky traps detected by local rules.";
-            why = "Clear expectations around pay, mentorship, and certificates help protect your time and confirm what you receive.";
-            india = "Looks standard under offline rule checks. Still confirm exact dates, bank-transfer details, and certificate criteria in writing.";
+            plain = "This clause states a clear monthly stipend amount, duration, and fixed bank-transfer payment schedule with no risky traps detected.";
+            why = "Knowing how much and when you get paid protects your time and lets you budget reliably.";
+            india = "Looks standard under offline rule checks. Keep written confirmation of the stipend amount, payment date, and bank-transfer mode.";
+            confidence = "medium";
+        } else if (POSITIVE_MENTORSHIP.matcher(lowerExcerpt).find()) {
+            rating = "SAFE";
+            plain = "This clause commits to mentorship, regular check-ins, and a completion certificate after finishing the internship.";
+            why = "Structured mentorship and a completion certificate give you learning support and verifiable proof of experience for placements.";
+            india = "Looks standard under offline rule checks. Confirm the certificate format and criteria for receiving it in writing.";
             confidence = "medium";
         } else {
             rating = "CHECK";
-            plain = "Offline rule-based mode did not spot a major red-flag keyword here, so double-check the exact wording, dates, amounts, and conditions manually.";
+            plain = "Offline rule-based mode did not spot a known risk pattern here, so review the exact wording, dates, amounts, and conditions manually.";
             why = "Subtle obligations or missing numbers can still create confusion even without classic trap phrases.";
-            india = "General educational check only — run with Gemini or verify in Irys for deeper legal nuance.";
+            india = "General educational check only - run with Gemini or verify in Irys for deeper legal nuance.";
             questions.add("Could you clarify any exact numbers, deadlines, or exceptions missing from this clause in writing?");
             verify.add("Review clause \"" + heading + "\" for jurisdiction-specific context in Irys");
             confidence = "low";
@@ -293,22 +352,38 @@ public final class RuleBasedClient implements LlmClient {
         return Json.stringifyCompact(out);
     }
 
+    private static List<Rule> matchRules(String lowerExcerpt) {
+        List<Rule> matched = new ArrayList<>();
+        for (Rule rule : RULES.values()) {
+            if (rule.pattern().matcher(lowerExcerpt).find()) {
+                matched.add(rule);
+            }
+        }
+        return matched;
+    }
+
+    private static boolean isExtremeHours(String lower) {
+        return lower.contains("no extra pay")
+            || lower.contains("unpaid overtime")
+            || lower.contains("7 days")
+            || lower.contains("seven days")
+            || lower.contains("12 hours")
+            || lower.contains("14 hours")
+            || lower.contains("mandatory weekend");
+    }
+
     private static String auditAnalysis(String userPrompt) {
         String excerpt = extractGroup(EXCERPT_LINE, userPrompt, "");
         String rating = extractGroup(ANALYST_RATING_LINE, userPrompt, "CHECK");
-        String lower = excerpt.toLowerCase(Locale.ROOT);
+        List<Rule> matched = matchRules(excerpt.toLowerCase(Locale.ROOT));
 
         List<String> issues = new ArrayList<>();
         List<String> followUps = new ArrayList<>();
-
-        boolean hasHardRisk = EXIT_PENALTY.matcher(lower).find()
-            || NON_COMPETE.matcher(lower).find()
-            || IP_GRAB.matcher(lower).find()
-            || UNPAID_TERMINATION.matcher(lower).find();
-
-        if ("SAFE".equals(rating) && hasHardRisk) {
-            issues.add("Clause excerpt matches a high-risk pattern (penalty, non-compete, IP grab, or unpaid termination) but was rated SAFE.");
-            followUps.add("Re-classify this clause as RISKY and add negotiation questions.");
+        for (Rule rule : matched) {
+            if ("SAFE".equals(rating) && rule.alwaysRisky()) {
+                issues.add("Clause matches high-risk rule (" + rule.label() + ") but was rated SAFE.");
+                followUps.add("Re-classify this clause as RISKY and include its negotiation questions.");
+            }
         }
 
         Map<String, Object> out = Json.object();
@@ -332,7 +407,7 @@ public final class RuleBasedClient implements LlmClient {
 
         StringBuilder sb = new StringBuilder();
         sb.append("# ClauseClear Report: ").append(title).append("\n\n");
-        sb.append("> **Mode:** Offline rule-based mode — analyzed locally using keyword and pattern rules ")
+        sb.append("> **Mode:** Offline rule-based mode - analyzed locally using keyword and pattern rules ")
             .append("(exit penalties, non-competes, IP ownership, termination without pay, delayed stipends, and long hours).\n\n");
 
         sb.append("## Traffic-Light Summary\n\n");
@@ -346,9 +421,7 @@ public final class RuleBasedClient implements LlmClient {
         Set<String> allVerify = new LinkedHashSet<>();
 
         for (String sec : sections) {
-            if (!sec.startsWith("### Clause ")) {
-                continue;
-            }
+            if (!sec.startsWith("### Clause ")) continue;
             String[] lines = sec.split("\\r?\\n");
             String heading = lines[0];
             String excerpt = extractLineValue(sec, "Excerpt:", "");
@@ -372,8 +445,7 @@ public final class RuleBasedClient implements LlmClient {
                     allQuestions.add(q);
                 }
             }
-            List<String> vs = extractBulletBlock(sec, "Verify with Irys:");
-            allVerify.addAll(vs);
+            allVerify.addAll(extractBulletBlock(sec, "Verify with Irys:"));
             sb.append("\n");
         }
 
@@ -435,12 +507,9 @@ public final class RuleBasedClient implements LlmClient {
 
     public static Map<String, String> ruleCoverageSummary() {
         Map<String, String> m = new LinkedHashMap<>();
-        m.put("exit_penalty", "RISKY");
-        m.put("non_compete", "RISKY");
-        m.put("ip_ownership", "RISKY");
-        m.put("termination_without_pay", "RISKY");
-        m.put("delayed_stipend", "CHECK");
-        m.put("long_hours", "CHECK / RISKY");
+        for (Rule rule : RULES.values()) {
+            m.put(rule.id().name().toLowerCase(Locale.ROOT), rule.alwaysRisky() ? "RISKY" : "CHECK / RISKY");
+        }
         return m;
     }
 }

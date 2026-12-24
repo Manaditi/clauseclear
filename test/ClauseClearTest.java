@@ -271,6 +271,25 @@ public final class ClauseClearTest {
             assertEq(4, counts.get(Rating.RISKY), "4 RISKY clauses (exit, non-compete, IP, unpaid termination)");
             assertEq("ALL_SIGNALS_CLOSED", state.getConvergenceReason(), "converged cleanly");
 
+            // Assert every single sample clause carries ONLY its own matched rule's explanation (no cross-bleed!)
+            String c1 = state.getLatestAnalysis(1).plainExplanation().toLowerCase();
+            String c2 = state.getLatestAnalysis(2).plainExplanation().toLowerCase();
+            String c3 = state.getLatestAnalysis(3).plainExplanation().toLowerCase();
+            String c4 = state.getLatestAnalysis(4).plainExplanation().toLowerCase();
+            String c5 = state.getLatestAnalysis(5).plainExplanation().toLowerCase();
+            String c6 = state.getLatestAnalysis(6).plainExplanation().toLowerCase();
+
+            assertTrue(c1.contains("stipend") && !c1.contains("mentorship"), "clause 1 explains stipend only");
+            assertTrue(c2.contains("mentor") && c2.contains("certificate"), "clause 2 explains mentorship & certificate");
+            assertTrue(c3.contains("exit penalty") || c3.contains("training bond"), "clause 3 explains exit penalty");
+            assertTrue(c4.contains("non-compete") && !c4.contains("personal project"), "clause 4 explains non-compete only");
+            assertTrue(c5.contains("ip ownership") && c5.contains("personal project"), "clause 5 explains IP & personal projects");
+            assertTrue(!c5.contains("non-compete") && !c5.contains("freelancing"), "clause 5 must NOT contain non-compete text");
+            assertTrue(!state.getLatestAnalysis(5).indiaContext().toLowerCase().contains("section 27"), "clause 5 indiaContext must NOT cite non-compete");
+            assertTrue(c6.contains("termination") && c6.contains("pay"), "clause 6 explains termination & pay");
+            assertTrue(!c6.contains("exit penalty") && !c6.contains("training bond"), "clause 6 must NOT contain exit-penalty text");
+            assertTrue(!state.getLatestAnalysis(6).whyItMatters().toLowerCase().contains("exit fee"), "clause 6 whyItMatters must NOT cite exit fee");
+
             String report = Files.readString(reportPath, StandardCharsets.UTF_8);
             assertTrue(report.contains("Offline rule-based mode"), "report labeled Offline rule-based mode");
             assertTrue(report.contains("exit penalty") || report.contains("penalty"), "exit penalty covered");
